@@ -1,0 +1,772 @@
+import { Body, Controller, Get, Headers, Post, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
+import { PrismaService } from '../../../prisma/prisma.service';
+import {
+  APP_BASE_URL,
+  apiError,
+  extractPolygonFromGeoJson,
+  fullUrl,
+  parseJson,
+  parseZoneIds,
+  pointInPolygon,
+} from '../common/api-v1.helpers';
+
+const LANG_NAME_MAP: Record<string, string> = {
+  en: 'English',
+  hi: 'Hindi',
+  ar: 'Arabic',
+  bn: 'Bengali',
+  es: 'Spanish',
+  fr: 'French',
+};
+
+/**
+ * Full Laravel parity for:
+ * - ConfigController
+ * - ExternalConfigurationController
+ * - HomeController
+ * - ZoneController
+ * - ModuleController
+ * - TestimonialController
+ */
+@Controller('v1')
+export class ConfigV1Controller {
+  constructor(private readonly prisma: PrismaService) {}
+
+  private async getMapApiKey(): Promise<string> {
+    const row = await this.prisma.business_settings.findFirst({ where: { key: 'map_api_key_server' } });
+    return row?.value || process.env.GOOGLE_MAPS_API_KEY || '';
+  }
+
+  private async getDataSettingLocalized(key: string, lang = 'en'): Promise<string> {
+    const row = await this.prisma.data_settings.findFirst({ where: { key } });
+    if (!row) return '';
+    const tr = await this.prisma.translations.findFirst({
+      where: { translationable_type: 'App\\Models\\DataSetting', translationable_id: row.id, locale: lang },
+    });
+    return tr?.value || row.value || '';
+  }
+
+  private async getAllZonesWithCoords(onlyActive = false) {
+    const rows: Array<any> = await this.prisma.$queryRaw`
+      SELECT id, name, display_name, status, cash_on_delivery, digital_payment,
+             offline_payment, increased_delivery_fee, increased_delivery_fee_status,
+             increase_delivery_charge_message, created_at, updated_at,
+             CASE WHEN coordinates IS NOT NULL THEN ST_AsGeoJSON(coordinates) ELSE NULL END AS geojson
+      FROM zones
+      ORDER BY id ASC
+    `;
+    const filtered = onlyActive ? rows.filter((z) => Number(z.status) === 1) : rows;
+    return filtered.map((z) => {
+      const formated_coordinates = extractPolygonFromGeoJson(z.geojson);
+      const { geojson, ...rest } = z;
+      return { ...rest, formated_coordinates };
+    });
+  }
+
+  // ==================== EXTERNAL CONFIGURATIONS ====================
+  @Get('configurations')
+  async getExternalSelfConfig() {
+    const keys = [
+      'business_name',
+      'logo',
+      'app_minimum_version_android',
+      'app_url_android',
+      'app_minimum_version_ios',
+      'app_url_ios',
+    ];
+    const rows = await this.prisma.business_settings.findMany({ where: { key: { in: keys } } });
+    const map = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+    return {
+      business_name: map['business_name'] || 'Smart Vyapaar',
+      logo: fullUrl('business', map['logo']) || `${APP_BASE_URL}/storage/business/${map['logo'] || ''}`,
+      app_minimum_version_android: map['app_minimum_version_android'] ?? null,
+      app_url_android: map['app_url_android'] ?? null,
+      app_minimum_version_ios: map['app_minimum_version_ios'] ?? null,
+      app_url_ios: map['app_url_ios'] ?? null,
+    };
+  }
+
+  @Get('configurations/get-external')
+  async getExternalConfiguration(
+    @Query('drivemond_base_url') baseUrl?: string,
+    @Query('drivemond_token') dmToken?: string,
+    @Query('mart_token') martToken?: string,
+  ) {
+    if (!baseUrl || !dmToken || !martToken) return { status: false };
+    const rows = await this.prisma.external_configurations.findMany({
+      where: { key: { in: ['activation_mode', 'drivemond_base_url', 'drivemond_token', 'system_self_token'] } },
+    });
+    const m = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+    const ok =
+      m['activation_mode'] === '1' &&
+      baseUrl === m['drivemond_base_url'] &&
+      dmToken === m['drivemond_token'] &&
+      martToken === m['system_self_token'];
+    return { status: ok };
+  }
+
+  @Post('configurations/store')
+  async updateExternalConfiguration(@Body() body: any) {
+    const allowed = [
+      'drivemond_business_name',
+      'drivemond_business_logo',
+      'drivemond_app_url_android',
+      'drivemond_app_url_ios',
+    ];
+    const now = new Date();
+    for (const key of allowed) {
+      if (body?.[key]) {
+        const existing = await this.prisma.external_configurations.findFirst({ where: { key } });
+        if (existing) {
+          await this.prisma.external_configurations.update({
+            where: { id: existing.id },
+            data: { value: String(body[key]), updated_at: now },
+          });
+        } else {
+          await this.prisma.external_configurations.create({
+            data: { key, value: String(body[key]), created_at: now, updated_at: now },
+          });
+        }
+      }
+    }
+    return { message: 'Configuration updated successfully.' };
+  }
+
+  // ==================== HOME POLICY PAGES (HomeController) ====================
+  @Get('terms-and-conditions')
+  async terms(@Headers('x-localization') lang = 'en') {
+    return this.getDataSettingLocalized('terms_and_conditions', lang);
+  }
+
+  @Get('about-us')
+  async aboutUs(@Headers('x-localization') lang = 'en') {
+    return this.getDataSettingLocalized('about_us', lang);
+  }
+
+  @Get('privacy-policy')
+  async privacyPolicy(@Headers('x-localization') lang = 'en') {
+    return this.getDataSettingLocalized('privacy_policy', lang);
+  }
+
+  @Get('refund-policy')
+  async refundPolicy(@Headers('x-localization') lang = 'en') {
+    return this.getDataSettingLocalized('refund_policy', lang);
+  }
+
+  @Get('shipping-policy')
+  async shippingPolicy(@Headers('x-localization') lang = 'en') {
+    return this.getDataSettingLocalized('shipping_policy', lang);
+  }
+
+  @Get('cancelation')
+  async cancelation(@Headers('x-localization') lang = 'en') {
+    return this.getDataSettingLocalized('cancellation_policy', lang);
+  }
+
+  // ==================== ZONES (ZoneController) ====================
+  @Get('zone/list')
+  async getZones() {
+    return this.getAllZonesWithCoords(true);
+  }
+
+  @Get('zone/check')
+  async zonesCheck(
+    @Query('lat') lat?: string,
+    @Query('lng') lng?: string,
+    @Query('zone_id') zoneId?: string,
+    @Res() res?: Response,
+  ) {
+    if (!lat || !lng || !zoneId) {
+      return res!.status(403).json(apiError('validation', 'lat, lng, and zone_id are required.'));
+    }
+    const zones = await this.getAllZonesWithCoords(false);
+    const target = zones.find((z) => String(z.id) === String(zoneId));
+    if (!target) return res!.status(200).json(false);
+    const inside = pointInPolygon(Number(lat), Number(lng), target.formated_coordinates);
+    return res!.status(200).json(inside);
+  }
+
+  // ==================== MODULE (ModuleController) ====================
+  @Get('module')
+  async getModules(
+    @Headers('zoneid') zoneHeader?: string,
+    @Query('zone_id') zoneQuery?: string,
+  ) {
+    const zoneIds = parseZoneIds(zoneHeader);
+    if (!zoneIds.length && zoneQuery && /^\d+$/.test(zoneQuery)) {
+      zoneIds.push(BigInt(zoneQuery));
+    }
+
+    let allowedModuleIds: bigint[] | undefined;
+    if (zoneIds.length) {
+      const links = await this.prisma.module_zone.findMany({
+        where: { zone_id: { in: zoneIds } },
+        select: { module_id: true },
+      });
+      allowedModuleIds = [...new Set(links.map((l) => l.module_id))];
+    }
+
+    const where: any = { status: 1 };
+    if (allowedModuleIds) {
+      where.id = { in: allowedModuleIds };
+      if (!zoneHeader && zoneQuery) where.module_type = { not: 'parcel' };
+    }
+
+    const modules = await this.prisma.modules.findMany({ where, orderBy: { id: 'asc' } });
+    const modIds = modules.map((m) => m.id);
+    const [itemCounts, storeCounts, mzLinks] = await Promise.all([
+      modIds.length
+        ? this.prisma.items.groupBy({ by: ['module_id'], where: { module_id: { in: modIds } }, _count: { id: true } })
+        : Promise.resolve([] as any[]),
+      modIds.length
+        ? this.prisma.stores.groupBy({
+            by: ['module_id'],
+            where: {
+              module_id: { in: modIds },
+              ...(zoneIds.length ? { zone_id: { in: zoneIds } } : {}),
+            },
+            _count: { id: true },
+          })
+        : Promise.resolve([] as any[]),
+      modIds.length
+        ? this.prisma.module_zone.findMany({ where: { module_id: { in: modIds } } })
+        : Promise.resolve([] as any[]),
+    ]);
+
+    const itemCountMap = new Map(itemCounts.map((c) => [String(c.module_id), c._count.id]));
+    const storeCountMap = new Map(storeCounts.map((c) => [String(c.module_id), c._count.id]));
+
+    return modules.map((m) => ({
+      ...m,
+      icon_full_url: fullUrl('module', m.icon),
+      thumbnail_full_url: fullUrl('module', m.thumbnail),
+      items_count: itemCountMap.get(String(m.id)) ?? 0,
+      stores_count: storeCountMap.get(String(m.id)) ?? 0,
+      zones: mzLinks.filter((l) => String(l.module_id) === String(m.id)),
+    }));
+  }
+
+  // ==================== TESTIMONIAL (TestimonialController) ====================
+  @Get('testimonial')
+  async getTestimonials() {
+    const row = await this.prisma.business_settings.findFirst({ where: { key: 'testimonial' } });
+    return parseJson(row?.value, []);
+  }
+
+  // ==================== CONFIG CONTROLLER ====================
+  @Get('config')
+  async configuration() {
+    const [rows, dataRows, socialMedia, activeModules, paymentAddons] = await Promise.all([
+      this.prisma.business_settings.findMany(),
+      this.prisma.data_settings.findMany({
+        where: {
+          key: {
+            in: [
+              'download_user_app_links',
+              'refund_policy_status',
+              'cancellation_policy_status',
+              'shipping_policy_status',
+            ],
+          },
+        },
+      }),
+      this.prisma.social_media.findMany({ where: { status: 1 } }),
+      this.prisma.modules.findMany({ where: { status: 1 }, orderBy: { id: 'asc' } }),
+      this.prisma.addon_settings.findMany({ where: { is_active: 1, settings_type: 'payment_config' } }),
+    ]);
+
+    const s: Record<string, any> = {};
+    for (const r of rows) s[r.key] = r.value;
+    const ds: Record<string, any> = {};
+    for (const d of dataRows) {
+      if (d.key) ds[d.key] = d.value;
+    }
+
+    const currencyCode = s['currency'] || 'INR';
+    const currRow = await this.prisma.currencies.findFirst({ where: { currency_code: currencyCode } });
+    const currencySymbol = currRow?.currency_symbol || '₹';
+
+    const cod = parseJson<any>(s['cash_on_delivery'], { status: 1 });
+    const digitalPayment = parseJson<any>(s['digital_payment'], { status: 0 });
+    const defaultLoc = parseJson<any>(s['default_location'], { lat: '23.757989', lng: '90.360587' });
+    const languages = parseJson<string[]>(s['language'], ['en']);
+    const sysLanguages = parseJson<any[]>(s['system_language'], [{ code: 'en', direction: 'ltr', default: true }]);
+    const socialLogin = parseJson<any[]>(s['social_login'], []);
+    const appleLogin = parseJson<any[]>(s['apple_login'], []);
+    const downloadLinks = parseJson<any>(ds['download_user_app_links'], {});
+    const landingPageLinks = {
+      ...parseJson<any>(s['landing_page_links'], {}),
+      app_url_android_status: downloadLinks?.playstore_url_status ?? null,
+      app_url_android: downloadLinks?.playstore_url ?? null,
+      app_url_ios_status: downloadLinks?.apple_store_url_status ?? null,
+      app_url_ios: downloadLinks?.apple_store_url ?? null,
+    };
+
+    const activePaymentList = paymentAddons
+      .map((m) => {
+        const creds = parseJson<any>(m.live_values || m.test_values, {});
+        const add = parseJson<any>(m.additional_data, {});
+        if (Number(creds?.status) !== 1) return null;
+        return {
+          gateway: m.key_name,
+          gateway_title: add?.gateway_title || m.key_name,
+          gateway_image: add?.gateway_image || null,
+          gateway_image_full_url: fullUrl('payment_modules/gateway_image', add?.gateway_image),
+        };
+      })
+      .filter(Boolean);
+
+    const bool = (v: any) => v === '1' || v === 1 || v === true;
+    const num = (v: any, def = 0) => (v !== undefined && v !== null && v !== '' ? Number(v) : def);
+
+    return {
+      business_name: s['business_name'] || 'Smart Vyapaar',
+      logo: s['logo'] || '',
+      logo_full_url: fullUrl('business', s['logo']),
+      address: s['address'] || '',
+      phone: s['phone'] || '',
+      email: s['email_address'] || '',
+      country: s['country'] || 'IN',
+      default_location: { lat: String(defaultLoc?.lat || '23.757989'), lng: String(defaultLoc?.lng || '90.360587') },
+      currency_symbol: currencySymbol,
+      currency_symbol_direction: s['currency_symbol_position'] || 'left',
+      app_minimum_version_android: num(s['app_minimum_version_android']),
+      app_url_android: s['app_url_android'] || null,
+      app_url_ios: s['app_url_ios'] || null,
+      app_minimum_version_ios: num(s['app_minimum_version_ios']),
+      app_minimum_version_android_store: num(s['app_minimum_version_android_store']),
+      app_url_android_store: s['app_url_android_store'] || null,
+      app_minimum_version_ios_store: num(s['app_minimum_version_ios_store']),
+      app_url_ios_store: s['app_url_ios_store'] || null,
+      app_minimum_version_android_deliveryman: num(s['app_minimum_version_android_deliveryman']),
+      app_url_android_deliveryman: s['app_url_android_deliveryman'] || null,
+      app_minimum_version_ios_deliveryman: num(s['app_minimum_version_ios_deliveryman']),
+      app_url_ios_deliveryman: s['app_url_ios_deliveryman'] || null,
+      customer_verification: bool(s['customer_verification']),
+      prescription_order_status: bool(s['prescription_order_status']),
+      schedule_order: bool(s['schedule_order']),
+      order_delivery_verification: bool(s['order_delivery_verification']),
+      cash_on_delivery: Number(cod?.status) === 1,
+      digital_payment: Number(digitalPayment?.status) === 1,
+      digital_payment_info: {
+        digital_payment: Number(digitalPayment?.status) === 1,
+        plugin_payment_gateways: false,
+        default_payment_gateways: true,
+      },
+      per_km_shipping_charge: num(s['per_km_shipping_charge']),
+      minimum_shipping_charge: num(s['minimum_shipping_charge']),
+      free_delivery_over: s['free_delivery_over'] !== undefined && s['free_delivery_over'] !== null ? num(s['free_delivery_over']) : null,
+      demo: process.env.APP_MODE === 'demo',
+      maintenance_mode: bool(s['maintenance_mode']),
+      order_confirmation_model: s['order_confirmation_model'] || 'deliveryman',
+      show_dm_earning: bool(s['show_dm_earning']),
+      canceled_by_deliveryman: bool(s['canceled_by_deliveryman']),
+      canceled_by_store: bool(s['canceled_by_store']),
+      timeformat: String(s['timeformat'] || '24'),
+      language: languages.map((code) => ({ key: code, value: LANG_NAME_MAP[code] || code.toUpperCase() })),
+      sys_language: sysLanguages.map((l) => ({
+        key: l.code,
+        value: LANG_NAME_MAP[l.code] || String(l.code || '').toUpperCase(),
+        direction: l.direction || 'ltr',
+        default: Boolean(l.default),
+      })),
+      social_login: socialLogin.map((sl) => ({ login_medium: sl.login_medium, status: Boolean(sl.status) })),
+      apple_login: appleLogin.map((al) => ({
+        login_medium: al.login_medium,
+        status: Boolean(al.status),
+        client_id: al.client_id || '',
+        client_id_app: al.client_id_app || '',
+        redirect_url_flutter: al.redirect_url_flutter || '',
+        redirect_url_react: al.redirect_url_react || '',
+      })),
+      toggle_veg_non_veg: bool(s['toggle_veg_non_veg']),
+      toggle_dm_registration: bool(s['toggle_dm_registration']),
+      toggle_store_registration: bool(s['toggle_store_registration']),
+      refund_active_status: bool(s['refund_active_status']),
+      schedule_order_slot_duration: num(s['schedule_order_slot_duration'], 30),
+      digit_after_decimal_point: num(s['digit_after_decimal_point'], 2),
+      module: activeModules.length === 1 ? activeModules[0] : null,
+      parcel_per_km_shipping_charge: num(s['parcel_per_km_shipping_charge']),
+      parcel_minimum_shipping_charge: num(s['parcel_minimum_shipping_charge']),
+      social_media: socialMedia,
+      footer_text: s['footer_text'] || '',
+      cookies_text: s['cookies_text'] || '',
+      fav_icon: s['icon'] || '',
+      fav_icon_full_url: fullUrl('business', s['icon']),
+      landing_page_links: landingPageLinks,
+      dm_tips_status: num(s['dm_tips_status']),
+      loyalty_point_exchange_rate: num(s['loyalty_point_exchange_rate']),
+      loyalty_point_item_purchase_point: num(s['loyalty_point_item_purchase_point']),
+      loyalty_point_status: num(s['loyalty_point_status']),
+      customer_wallet_status: num(s['wallet_status']),
+      ref_earning_status: num(s['ref_earning_status']),
+      ref_earning_exchange_rate: num(s['ref_earning_exchange_rate']),
+      refund_policy: num(ds['refund_policy_status']),
+      cancelation_policy: num(ds['cancellation_policy_status']),
+      shipping_policy: num(ds['shipping_policy_status']),
+      loyalty_point_minimum_point: num(s['loyalty_point_minimum_point']),
+      tax_included: num(s['tax_included']),
+      home_delivery_status: num(s['home_delivery_status'], 1),
+      takeaway_status: num(s['takeaway_status'], 1),
+      active_payment_method_list: activePaymentList,
+      additional_charge_status: num(s['additional_charge_status']),
+      additional_charge_name: s['additional_charge_name'] || 'Service Charge',
+      additional_charge: num(s['additional_charge']),
+      partial_payment_status: num(s['partial_payment_status']),
+      partial_payment_method: s['partial_payment_method'] || '',
+      dm_picture_upload_status: num(s['dm_picture_upload_status']),
+      add_fund_status: num(s['add_fund_status']),
+      offline_payment_status: num(s['offline_payment_status']),
+      websocket_status: num(s['websocket_status']),
+      websocket_url: s['websocket_url'] || '',
+      websocket_port: num(s['websocket_port'], 6001),
+      guest_checkout_status: num(s['guest_checkout_status']),
+      disbursement_type: s['disbursement_type'] || 'manual',
+      restaurant_disbursement_waiting_time: num(s['restaurant_disbursement_waiting_time']),
+      dm_disbursement_waiting_time: num(s['dm_disbursement_waiting_time']),
+      min_amount_to_pay_store: num(s['min_amount_to_pay_store']),
+      min_amount_to_pay_dm: num(s['min_amount_to_pay_dm']),
+      new_customer_discount_status: num(s['new_customer_discount_status']),
+      new_customer_discount_amount: num(s['new_customer_discount_amount']),
+      new_customer_discount_amount_type: s['new_customer_discount_amount_type'] || 'amount',
+      new_customer_discount_amount_validity: num(s['new_customer_discount_amount_validity']),
+      new_customer_discount_validity_type: s['new_customer_discount_validity_type'] || 'day',
+      store_review_reply: num(s['store_review_reply']),
+      admin_commission: num(s['admin_commission']),
+      subscription_business_model: num(s['subscription_business_model'], 1),
+      commission_business_model: num(s['commission_business_model'], 1),
+      subscription_deadline_warning_days: num(s['subscription_deadline_warning_days'], 1),
+      subscription_deadline_warning_message: s['subscription_deadline_warning_message'] || null,
+      subscription_free_trial_days: num(s['subscription_free_trial_days']),
+      subscription_free_trial_type: s['subscription_free_trial_type'] || 'day',
+      subscription_free_trial_status: num(s['subscription_free_trial_status']),
+      country_picker_status: num(s['country_picker_status'], 1),
+      external_system: false,
+      firebase_otp_verification: num(s['firebase_otp_verification']),
+      centralize_login: {
+        manual_login_status: num(s['manual_login_status']),
+        otp_login_status: num(s['otp_login_status']),
+        social_login_status: num(s['social_login_status']),
+        google_login_status: num(s['google_login_status']),
+        facebook_login_status: num(s['facebook_login_status']),
+        apple_login_status: num(s['apple_login_status']),
+        email_verification_status: num(s['email_verification_status']),
+        phone_verification_status: num(s['phone_verification_status']),
+      },
+      vehicle_distance_min: 0,
+      vehicle_hourly_min: 0,
+    };
+  }
+
+  @Get('config/get-zone-id')
+  async getZone(@Query('lat') lat?: string, @Query('lng') lng?: string, @Res() res?: Response) {
+    if (!lat || !lng) {
+      return res!.status(403).json(apiError('coordinates', 'lat and lng are required.'));
+    }
+    const zones = await this.getAllZonesWithCoords(false);
+    const matched = zones.filter((z) => pointInPolygon(Number(lat), Number(lng), z.formated_coordinates));
+    if (!matched.length) {
+      return res!.status(404).json(apiError('coordinates', 'Service not available in this area'));
+    }
+    const activeMatched = matched.filter((z) => Number(z.status) === 1);
+    if (!activeMatched.length) {
+      return res!.status(403).json(apiError('coordinates', 'We are temporarily unavailable in this area'));
+    }
+
+    const zIds = activeMatched.map((z) => BigInt(z.id));
+    const mzLinks = await this.prisma.module_zone.findMany({ where: { zone_id: { in: zIds } } });
+    const modIds = [...new Set(mzLinks.map((l) => l.module_id))];
+    const mods = modIds.length ? await this.prisma.modules.findMany({ where: { id: { in: modIds } } }) : [];
+    const modMap = new Map(mods.map((m) => [String(m.id), m]));
+
+    const zone_data = activeMatched.map((z) => ({
+      ...z,
+      modules: mzLinks
+        .filter((l) => String(l.zone_id) === String(z.id))
+        .map((l) => ({
+          ...(modMap.get(String(l.module_id)) || {}),
+          pivot: l,
+        })),
+    }));
+
+    return res!.status(200).json({
+      zone_id: JSON.stringify(activeMatched.map((z) => Number(z.id))),
+      zone_data,
+    });
+  }
+
+  @Get('config/place-api-autocomplete')
+  async placeApiAutocomplete(
+    @Query('search_text') searchText?: string,
+    @Headers('x-localization') lang = 'en',
+    @Res() res?: Response,
+  ) {
+    if (!searchText) return res!.status(403).json(apiError('search_text', 'The search text field is required.'));
+    const key = await this.getMapApiKey();
+    const r = await fetch(
+      `https://maps.googleapis.com/maps/api/place/autocomplete/json?input=${encodeURIComponent(searchText)}&key=${encodeURIComponent(key)}&language=${encodeURIComponent(lang)}`,
+    );
+    return res!.status(200).json(await r.json());
+  }
+
+  @Get('config/distance-api')
+  async distanceApi(
+    @Query('origin_lat') oLat?: string,
+    @Query('origin_lng') oLng?: string,
+    @Query('destination_lat') dLat?: string,
+    @Query('destination_lng') dLng?: string,
+    @Query('mode') mode = 'walking',
+    @Res() res?: Response,
+  ) {
+    if (!oLat || !oLng || !dLat || !dLng) {
+      return res!.status(403).json(apiError('validation', 'origin_lat, origin_lng, destination_lat, destination_lng are required.'));
+    }
+    const key = await this.getMapApiKey();
+    const r = await fetch(
+      `https://maps.googleapis.com/maps/api/distancematrix/json?origins=${oLat},${oLng}&destinations=${dLat},${dLng}&mode=${encodeURIComponent(mode)}&key=${encodeURIComponent(key)}`,
+    );
+    return res!.status(200).json(await r.json());
+  }
+
+  @Get('config/direction-api')
+  async directionApi(
+    @Query('origin_lat') oLat?: string,
+    @Query('origin_lng') oLng?: string,
+    @Query('destination_lat') dLat?: string,
+    @Query('destination_lng') dLng?: string,
+    @Res() res?: Response,
+  ) {
+    if (!oLat || !oLng || !dLat || !dLng) {
+      return res!.status(403).json(apiError('validation', 'origin_lat, origin_lng, destination_lat, destination_lng are required.'));
+    }
+    const key = await this.getMapApiKey();
+    const r = await fetch(
+      `https://maps.googleapis.com/maps/api/directions/json?origin=${oLat},${oLng}&destination=${dLat},${dLng}&key=${encodeURIComponent(key)}`,
+    );
+    return res!.status(200).json(await r.json());
+  }
+
+  @Get('config/place-api-details')
+  async placeApiDetails(@Query('placeid') placeid?: string, @Res() res?: Response) {
+    if (!placeid) return res!.status(403).json(apiError('placeid', 'The placeid field is required.'));
+    const key = await this.getMapApiKey();
+    const r = await fetch(
+      `https://maps.googleapis.com/maps/api/place/details/json?placeid=${encodeURIComponent(placeid)}&key=${encodeURIComponent(key)}`,
+    );
+    return res!.status(200).json(await r.json());
+  }
+
+  @Get('config/geocode-api')
+  async geocodeApi(@Query('lat') lat?: string, @Query('lng') lng?: string, @Res() res?: Response) {
+    if (!lat || !lng) return res!.status(403).json(apiError('validation', 'lat and lng are required.'));
+    const key = await this.getMapApiKey();
+    const r = await fetch(
+      `https://maps.googleapis.com/maps/api/geocode/json?latlng=${lat},${lng}&key=${encodeURIComponent(key)}`,
+    );
+    return res!.status(200).json(await r.json());
+  }
+
+  @Get('config/get-PaymentMethods')
+  async getPaymentMethods() {
+    const methods = await this.prisma.addon_settings.findMany({
+      where: { is_active: 1, settings_type: 'payment_config' },
+    });
+    return methods
+      .map((m) => {
+        const creds = parseJson<any>(m.live_values || m.test_values, {});
+        const add = parseJson<any>(m.additional_data, {});
+        if (Number(creds?.status) !== 1) return null;
+        return {
+          gateway: m.key_name,
+          gateway_title: add?.gateway_title || m.key_name,
+          gateway_image: add?.gateway_image || null,
+          gateway_image_full_url: fullUrl('payment_modules/gateway_image', add?.gateway_image),
+        };
+      })
+      .filter(Boolean);
+  }
+
+  @Get('offline_payment_method_list')
+  async offlinePaymentMethodList() {
+    const data = await this.prisma.offline_payment_methods.findMany({ where: { status: 1 } });
+    return data.length > 0 ? data : null;
+  }
+
+  @Get('landing-page')
+  async landingPage() {
+    const keys = [
+      'react_header_banner',
+      'banner_section_full',
+      'banner_section_half',
+      'footer_logo',
+      'app_section_image',
+      'react_feature',
+      'app_download_button',
+      'discount_banner',
+      'landing_page_links',
+      'delivery_service_section',
+      'hero_section',
+      'download_app_section',
+      'landing_page_text',
+    ];
+    const rows = await this.prisma.business_settings.findMany({ where: { key: { in: keys } } });
+    const s = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+    return {
+      react_header_banner: s['react_header_banner'] ?? null,
+      app_section_image: s['app_section_image'] ?? null,
+      footer_logo: s['footer_logo'] ?? null,
+      banner_section_full: parseJson(s['banner_section_full'], null),
+      banner_section_half: parseJson(s['banner_section_half'], []),
+      react_feature: parseJson(s['react_feature'], []),
+      app_download_button: parseJson(s['app_download_button'], []),
+      discount_banner: parseJson(s['discount_banner'], null),
+      landing_page_links: parseJson(s['landing_page_links'], null),
+      hero_section: parseJson(s['hero_section'], null),
+      delivery_service_section: parseJson(s['delivery_service_section'], null),
+      download_app_section: parseJson(s['download_app_section'], null),
+      landing_page_text: parseJson(s['landing_page_text'], null),
+    };
+  }
+
+  @Get('react-landing-page')
+  async reactLandingPage() {
+    const [datas, reviews, zones] = await Promise.all([
+      this.prisma.data_settings.findMany({
+        where: { type: { in: ['react_landing_page', 'module_home_page_data', 'module_vendor_registration_data'] } },
+      }),
+      this.prisma.react_testimonials.findMany(),
+      this.prisma.zones.findMany({ where: { status: 1 }, select: { id: true, name: true, display_name: true } }),
+    ]);
+    const s = Object.fromEntries(datas.map((d) => [d.key, d.value]));
+    const promoBanners = parseJson<any[]>(s['promotion_banner'], []);
+    return {
+      base_urls: {
+        header_icon_url: `${APP_BASE_URL}/storage/header_icon`,
+        header_banner_url: `${APP_BASE_URL}/storage/header_banner`,
+        testimonial_image_url: `${APP_BASE_URL}/storage/reviewer_image`,
+        promotional_banner_url: `${APP_BASE_URL}/storage/promotional_banner`,
+        business_image_url: `${APP_BASE_URL}/storage/business_image`,
+      },
+      header_title: s['header_title'] ?? null,
+      header_sub_title: s['header_sub_title'] ?? null,
+      header_tag_line: s['header_tag_line'] ?? null,
+      header_icon: s['header_icon'] ?? null,
+      header_icon_full_url: fullUrl('header_icon', s['header_icon']),
+      header_banner: s['header_banner'] ?? null,
+      header_banner_full_url: fullUrl('header_banner', s['header_banner']),
+      company_title: s['company_title'] ?? null,
+      company_sub_title: s['company_sub_title'] ?? null,
+      company_description: s['company_description'] ?? null,
+      company_button_name: s['company_button_name'] ?? null,
+      company_button_url: s['company_button_url'] ?? null,
+      download_user_app_title: s['download_user_app_title'] ?? null,
+      download_user_app_sub_title: s['download_user_app_sub_title'] ?? null,
+      earning_title: s['earning_title'] ?? null,
+      earning_sub_title: s['earning_sub_title'] ?? null,
+      earning_seller_title: s['earning_seller_title'] ?? null,
+      earning_seller_sub_title: s['earning_seller_sub_title'] ?? null,
+      earning_seller_button_name: s['earning_seller_button_name'] ?? null,
+      earning_seller_status: Number(s['join_seller_react_status'] || 0),
+      earning_dm_title: s['earning_dm_title'] ?? null,
+      earning_dm_sub_title: s['earning_dm_sub_title'] ?? null,
+      earning_dm_button_name: s['earning_dm_button_name'] ?? null,
+      earning_dm_status: Number(s['join_DM_react_status'] || 0),
+      business_title: s['business_title'] ?? null,
+      business_sub_title: s['business_sub_title'] ?? null,
+      business_image: s['business_image'] ?? null,
+      business_image_full_url: fullUrl('business_image', s['business_image']),
+      testimonial_title: s['testimonial_title'] ?? null,
+      testimonial_list: reviews,
+      fixed_newsletter_title: s['fixed_newsletter_title'] ?? null,
+      fixed_newsletter_sub_title: s['fixed_newsletter_sub_title'] ?? null,
+      fixed_footer_description: s['fixed_footer_description'] ?? null,
+      fixed_promotional_banner: s['fixed_promotional_banner'] ?? null,
+      fixed_promotional_banner_full_url: fullUrl('promotional_banner', s['fixed_promotional_banner']),
+      promotion_banners: promoBanners,
+      promotion_banners_full_url: promoBanners.map((b) => fullUrl('promotional_banner', b?.img)),
+      download_user_app_links: parseJson(s['download_user_app_links'], null),
+      download_business_app_links: parseJson(s['download_business_app_links'], null),
+      available_zone_status: Number(s['available_zone_status'] || 0),
+      available_zone_title: s['available_zone_title'] ?? null,
+      available_zone_short_description: s['available_zone_short_description'] ?? null,
+      available_zone_image: s['available_zone_image'] ?? null,
+      available_zone_image_full_url: fullUrl('available_zone_image', s['available_zone_image']),
+      available_zone_list: zones,
+    };
+  }
+
+  @Get('flutter-landing-page')
+  async flutterLandingPage() {
+    const [datas, criterias, zones] = await Promise.all([
+      this.prisma.data_settings.findMany({ where: { type: 'flutter_landing_page' } }),
+      this.prisma.flutter_special_criterias.findMany({ where: { status: 1 } }),
+      this.prisma.zones.findMany({ where: { status: 1 }, select: { id: true, name: true, display_name: true } }),
+    ]);
+    const s = Object.fromEntries(datas.map((d) => [d.key, d.value]));
+    return {
+      base_urls: {
+        fixed_header_image: `${APP_BASE_URL}/storage/fixed_header_image`,
+        special_criteria_image: `${APP_BASE_URL}/storage/special_criteria`,
+        download_user_app_image: `${APP_BASE_URL}/storage/download_user_app_image`,
+      },
+      fixed_header_title: s['fixed_header_title'] ?? null,
+      fixed_header_sub_title: s['fixed_header_sub_title'] ?? null,
+      fixed_header_image: s['fixed_header_image'] ?? null,
+      fixed_header_image_full_url: fullUrl('fixed_header_image', s['fixed_header_image']),
+      fixed_module_title: s['fixed_module_title'] ?? null,
+      fixed_module_sub_title: s['fixed_module_sub_title'] ?? null,
+      fixed_location_title: s['fixed_location_title'] ?? null,
+      join_seller_title: s['join_seller_title'] ?? null,
+      join_seller_sub_title: s['join_seller_sub_title'] ?? null,
+      join_seller_button_name: s['join_seller_button_name'] ?? null,
+      join_seller_status: Number(s['join_seller_flutter_status'] || 0),
+      join_delivery_man_title: s['join_delivery_man_title'] ?? null,
+      join_delivery_man_sub_title: s['join_delivery_man_sub_title'] ?? null,
+      join_delivery_man_button_name: s['join_delivery_man_button_name'] ?? null,
+      join_delivery_man_status: Number(s['join_DM_flutter_status'] || 0),
+      download_user_app_title: s['download_user_app_title'] ?? null,
+      download_user_app_sub_title: s['download_user_app_sub_title'] ?? null,
+      download_user_app_image: s['download_user_app_image'] ?? null,
+      download_user_app_image_full_url: fullUrl('download_user_app_image', s['download_user_app_image']),
+      special_criterias: criterias.map((c) => ({
+        ...c,
+        image_full_url: fullUrl('special_criteria', c.image),
+      })),
+      download_user_app_links: parseJson(s['download_user_app_links'], null),
+      available_zone_status: Number(s['available_zone_status'] || 0),
+      available_zone_title: s['available_zone_title'] ?? null,
+      available_zone_short_description: s['available_zone_short_description'] ?? null,
+      available_zone_image: s['available_zone_image'] ?? null,
+      available_zone_image_full_url: fullUrl('available_zone_image', s['available_zone_image']),
+      available_zone_list: zones,
+    };
+  }
+
+  @Get('vehicle/extra_charge')
+  async extraCharge(@Query('distance') distance?: string, @Res() res?: Response) {
+    if (distance === undefined || distance === '') {
+      return res!.status(403).json(apiError('distance', 'The distance field is required.'));
+    }
+    const dist = Number(distance || 1);
+    const vehicle = await this.prisma.d_m_vehicles.findFirst({
+      where: {
+        status: 1,
+        OR: [
+          { starting_coverage_area: { lte: dist }, maximum_coverage_area: { gte: dist } },
+          { starting_coverage_area: { gte: dist } },
+        ],
+      },
+      orderBy: { starting_coverage_area: 'asc' },
+    });
+    return res!.status(200).json(Number(vehicle?.extra_charges ?? 0));
+  }
+
+  @Get('get-vehicles')
+  async getVehicles() {
+    return this.prisma.d_m_vehicles.findMany({
+      where: { status: 1 },
+      select: { id: true, type: true },
+    });
+  }
+}

@@ -1,0 +1,139 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ravi added
+// Profile update ke liye naye columns (nullable, taaki purani row na toote)
+
+model Admin {
+  id           String   @id @default(cuid())
+  firstName    String?
+  lastName     String?
+  phone        String?  @unique
+  image        String?
+  email        String   @unique
+  passwordHash String
+  role         String   @default("admin")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@map("admins")
+}
+
+// ravi added
+// Brand table - Laravel brands table ke same columns (id, name, slug, image, status, created_at, updated_at)
+model Brand {
+  id         Int      @id @default(autoincrement())
+  name       String   @unique @db.VarChar(100)
+  slug       String?
+  image      String
+  status     Int      @default(1)
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@map("brands")
+}
+
+// ravi added
+// Laravel ke translations table jaisa - brand ke naam ki doosri languages yahin save hongi
+model Translation {
+  id                   Int    @id @default(autoincrement())
+  translationable_type String @db.VarChar(100)
+  translationable_id   Int
+  locale               String @db.VarChar(20)
+  key                  String @db.VarChar(100)
+  value                String
+
+  @@index([translationable_type, translationable_id])
+  @@map("translations")
+}
+
+model User {
+  id        String  @id @default(cuid())
+  phone     String  @unique
+  firstName String?
+  lastName  String?
+  name      String?
+  image     String?
+
+  // Manual login ke liye email optional rakha hai.
+  email String? @unique
+
+  // Password bcrypt hash mein store hoga.
+  // OTP se register hone wale user ka password initially null rahega.
+  passwordHash    String?
+  refCode         String?
+  cmFirebaseToken String?
+
+  guestId         String?
+  isPhoneVerified Boolean  @default(false)
+  isPersonalInfo  Boolean  @default(false)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  otps      UserOtp[]
+  addresses CustomerAddress[]
+
+  @@map("users")
+}
+
+model CustomerAddress {
+  id                  Int      @id @default(autoincrement())
+  userId              String
+  addressType         String   @map("address_type")
+  contactPersonNumber String   @map("contact_person_number")
+  address             String
+  additionalAddress   String   @default("") @map("additional_address")
+  latitude            String
+  longitude           String
+  zoneId              Int      @map("zone_id")
+  zoneIds             Int[]    @default([]) @map("zone_ids")
+  contactPersonName   String   @default("") @map("contact_person_name")
+  road                String   @default("")
+  house               String   @default("")
+  floor               String   @default("")
+  pincode             String   @default("")
+  areaIds             Int[]    @default([]) @map("area_ids")
+  contactPersonEmail  String?  @map("contact_person_email")
+  createdAt           DateTime @default(now()) @map("created_at")
+  updatedAt           DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("customer_addresses")
+}
+
+model UserOtp {
+  id        String   @id @default(cuid())
+  userId    String
+  otp       String
+  expiresAt DateTime
+  verified  Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("user_otps")
+}
+
+model Guest {
+  id       Int    @id @default(autoincrement())
+  fcmToken String @unique @map("fcm_token")
+
+  @@map("guests")
+}
+
+model NewsletterSubscriber {
+  id        Int      @id @default(autoincrement())
+  email     String   @unique
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("newsletter_subscribers")
+}
