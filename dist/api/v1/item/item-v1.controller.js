@@ -40,12 +40,20 @@ let ItemV1Controller = class ItemV1Controller {
         if (!items.length)
             return [];
         const storeIds = [...new Set(items.map((i) => i.store_id).filter(Boolean))];
-        const unitIds = [...new Set(items.map((i) => i.unit_id).filter((x) => x !== null))];
+        const unitIds = [
+            ...new Set(items.map((i) => i.unit_id).filter((x) => x !== null)),
+        ];
         const modIds = [...new Set(items.map((i) => i.module_id).filter(Boolean))];
         const [stores, units, mods] = await Promise.all([
-            storeIds.length ? this.prisma.stores.findMany({ where: { id: { in: storeIds } } }) : Promise.resolve([]),
-            unitIds.length ? this.prisma.units.findMany({ where: { id: { in: unitIds } } }) : Promise.resolve([]),
-            modIds.length ? this.prisma.modules.findMany({ where: { id: { in: modIds } } }) : Promise.resolve([]),
+            storeIds.length
+                ? this.prisma.stores.findMany({ where: { id: { in: storeIds } } })
+                : Promise.resolve([]),
+            unitIds.length
+                ? this.prisma.units.findMany({ where: { id: { in: unitIds } } })
+                : Promise.resolve([]),
+            modIds.length
+                ? this.prisma.modules.findMany({ where: { id: { in: modIds } } })
+                : Promise.resolve([]),
         ]);
         const storeMap = new Map(stores.map((s) => [String(s.id), s]));
         const unitMap = new Map(units.map((u) => [String(u.id), u]));
@@ -69,15 +77,21 @@ let ItemV1Controller = class ItemV1Controller {
         return where;
     }
     async getGenericNameList() {
-        const rows = await this.prisma.generic_names.findMany({ select: { generic_name: true } });
+        const rows = await this.prisma.generic_names.findMany({
+            select: { generic_name: true },
+        });
         return rows.map((r) => r.generic_name);
     }
     async getAllergyNameList() {
-        const rows = await this.prisma.allergies.findMany({ select: { allergy: true } });
+        const rows = await this.prisma.allergies.findMany({
+            select: { allergy: true },
+        });
         return rows.map((r) => r.allergy);
     }
     async getNutritionNameList() {
-        const rows = await this.prisma.nutritions.findMany({ select: { nutrition: true } });
+        const rows = await this.prisma.nutritions.findMany({
+            select: { nutrition: true },
+        });
         return rows.map((r) => r.nutrition);
     }
     testJson() {
@@ -91,9 +105,19 @@ let ItemV1Controller = class ItemV1Controller {
         const where = this.buildBaseWhere(modId, storeId, categoryId, type, zStores);
         const [total_size, rows] = await Promise.all([
             this.prisma.items.count({ where }),
-            this.prisma.items.findMany({ where, skip: (page - 1) * take, take, orderBy: { id: 'desc' } }),
+            this.prisma.items.findMany({
+                where,
+                skip: (page - 1) * take,
+                take,
+                orderBy: { id: 'desc' },
+            }),
         ]);
-        return { total_size, limit: take, offset: page, products: await this.enrichItems(rows) };
+        return {
+            total_size,
+            limit: take,
+            offset: page,
+            products: await this.enrichItems(rows),
+        };
     }
     async getNewArrival(moduleHeader, zoneHeader, type, limit = '20', offset = '1') {
         return this.getLatest(moduleHeader, zoneHeader, undefined, undefined, type, limit, offset);
@@ -106,9 +130,19 @@ let ItemV1Controller = class ItemV1Controller {
         const where = this.buildBaseWhere(modId, undefined, undefined, type, zStores);
         const [total_size, rows] = await Promise.all([
             this.prisma.items.count({ where }),
-            this.prisma.items.findMany({ where, skip: (page - 1) * take, take, orderBy: { order_count: 'desc' } }),
+            this.prisma.items.findMany({
+                where,
+                skip: (page - 1) * take,
+                take,
+                orderBy: { order_count: 'desc' },
+            }),
         ]);
-        return { total_size, limit: take, offset: page, products: await this.enrichItems(rows) };
+        return {
+            total_size,
+            limit: take,
+            offset: page,
+            products: await this.enrichItems(rows),
+        };
     }
     async getMostReviewed(moduleHeader, zoneHeader, type, limit = '20', offset = '1') {
         const take = Math.min(100, Math.max(1, Number(limit) || 20));
@@ -125,19 +159,37 @@ let ItemV1Controller = class ItemV1Controller {
                 orderBy: [{ rating_count: 'desc' }, { avg_rating: 'desc' }],
             }),
         ]);
-        return { total_size, limit: take, offset: page, products: await this.enrichItems(rows) };
+        return {
+            total_size,
+            limit: take,
+            offset: page,
+            products: await this.enrichItems(rows),
+        };
     }
     async getDiscounted(moduleHeader, zoneHeader, type, limit = '20', offset = '1') {
         const take = Math.min(100, Math.max(1, Number(limit) || 20));
         const page = Math.max(1, Number(offset) || 1);
         const modId = (0, api_v1_helpers_1.parseModuleId)(moduleHeader);
         const zStores = await this.getZoneStoreIds(zoneHeader, modId);
-        const where = { ...this.buildBaseWhere(modId, undefined, undefined, type, zStores), discount: { gt: 0 } };
+        const where = {
+            ...this.buildBaseWhere(modId, undefined, undefined, type, zStores),
+            discount: { gt: 0 },
+        };
         const [total_size, rows] = await Promise.all([
             this.prisma.items.count({ where }),
-            this.prisma.items.findMany({ where, skip: (page - 1) * take, take, orderBy: { discount: 'desc' } }),
+            this.prisma.items.findMany({
+                where,
+                skip: (page - 1) * take,
+                take,
+                orderBy: { discount: 'desc' },
+            }),
         ]);
-        return { total_size, limit: take, offset: page, products: await this.enrichItems(rows) };
+        return {
+            total_size,
+            limit: take,
+            offset: page,
+            products: await this.enrichItems(rows),
+        };
     }
     async getSetMenus(moduleHeader, zoneHeader) {
         const modId = (0, api_v1_helpers_1.parseModuleId)(moduleHeader);
@@ -154,12 +206,25 @@ let ItemV1Controller = class ItemV1Controller {
         const page = Math.max(1, Number(offset) || 1);
         const modId = (0, api_v1_helpers_1.parseModuleId)(moduleHeader);
         const zStores = await this.getZoneStoreIds(zoneHeader, modId);
-        const where = { ...this.buildBaseWhere(modId, storeId, undefined, type, zStores), recommended: 1 };
+        const where = {
+            ...this.buildBaseWhere(modId, storeId, undefined, type, zStores),
+            recommended: 1,
+        };
         const [total_size, rows] = await Promise.all([
             this.prisma.items.count({ where }),
-            this.prisma.items.findMany({ where, skip: (page - 1) * take, take, orderBy: { id: 'desc' } }),
+            this.prisma.items.findMany({
+                where,
+                skip: (page - 1) * take,
+                take,
+                orderBy: { id: 'desc' },
+            }),
         ]);
-        return { total_size, limit: take, offset: page, products: await this.enrichItems(rows) };
+        return {
+            total_size,
+            limit: take,
+            offset: page,
+            products: await this.enrichItems(rows),
+        };
     }
     async getPopularBasicProducts(moduleHeader, zoneHeader, productId, limit = '20', offset = '1') {
         const take = Math.min(100, Math.max(1, Number(limit) || 20));
@@ -170,24 +235,42 @@ let ItemV1Controller = class ItemV1Controller {
             where: { is_basic: 1 },
             select: { item_id: true },
         });
-        const basicIds = basicDetails.map((d) => d.item_id).filter((x) => x !== null);
+        const basicIds = basicDetails
+            .map((d) => d.item_id)
+            .filter((x) => x !== null);
         const where = {
             ...this.buildBaseWhere(modId, undefined, undefined, undefined, zStores),
             ...(basicIds.length ? { id: { in: basicIds } } : {}),
-            ...(productId && /^\d+$/.test(productId) ? { NOT: { id: BigInt(productId) } } : {}),
+            ...(productId && /^\d+$/.test(productId)
+                ? { NOT: { id: BigInt(productId) } }
+                : {}),
         };
         const [total_size, rows] = await Promise.all([
             this.prisma.items.count({ where }),
-            this.prisma.items.findMany({ where, skip: (page - 1) * take, take, orderBy: { order_count: 'desc' } }),
+            this.prisma.items.findMany({
+                where,
+                skip: (page - 1) * take,
+                take,
+                orderBy: { order_count: 'desc' },
+            }),
         ]);
-        return { total_size, limit: take, offset: page, products: await this.enrichItems(rows) };
+        return {
+            total_size,
+            limit: take,
+            offset: page,
+            products: await this.enrichItems(rows),
+        };
     }
     async getCartSuggestProducts(moduleHeader, zoneHeader, storeId, limit = '10') {
         const take = Math.min(50, Math.max(1, Number(limit) || 10));
         const modId = (0, api_v1_helpers_1.parseModuleId)(moduleHeader);
         const zStores = await this.getZoneStoreIds(zoneHeader, modId);
         const where = this.buildBaseWhere(modId, storeId, undefined, undefined, zStores);
-        const rows = await this.prisma.items.findMany({ where, take, orderBy: { order_count: 'desc' } });
+        const rows = await this.prisma.items.findMany({
+            where,
+            take,
+            orderBy: { order_count: 'desc' },
+        });
         return this.enrichItems(rows);
     }
     async getStoreConditionProducts(moduleHeader, zoneHeader, storeId, limit = '20', offset = '1') {
@@ -199,16 +282,28 @@ let ItemV1Controller = class ItemV1Controller {
             where: { common_condition_id: { not: null } },
             select: { item_id: true },
         });
-        const itemIds = condDetails.map((d) => d.item_id).filter((x) => x !== null);
+        const itemIds = condDetails
+            .map((d) => d.item_id)
+            .filter((x) => x !== null);
         const where = {
             ...this.buildBaseWhere(modId, storeId, undefined, undefined, zStores),
             ...(itemIds.length ? { id: { in: itemIds } } : {}),
         };
         const [total_size, rows] = await Promise.all([
             this.prisma.items.count({ where }),
-            this.prisma.items.findMany({ where, skip: (page - 1) * take, take, orderBy: { id: 'desc' } }),
+            this.prisma.items.findMany({
+                where,
+                skip: (page - 1) * take,
+                take,
+                orderBy: { id: 'desc' },
+            }),
         ]);
-        return { total_size, limit: take, offset: page, products: await this.enrichItems(rows) };
+        return {
+            total_size,
+            limit: take,
+            offset: page,
+            products: await this.enrichItems(rows),
+        };
     }
     async search(name = '', moduleHeader, zoneHeader, categoryId, categoryIdsRaw, storeId, type, minPrice, maxPrice, ratingCount, limit = '20', offset = '1') {
         const take = Math.min(100, Math.max(1, Number(limit) || 20));
@@ -241,11 +336,20 @@ let ItemV1Controller = class ItemV1Controller {
         };
         const [total_size, rows] = await Promise.all([
             this.prisma.items.count({ where }),
-            this.prisma.items.findMany({ where, skip: (page - 1) * take, take, orderBy: { order_count: 'desc' } }),
+            this.prisma.items.findMany({
+                where,
+                skip: (page - 1) * take,
+                take,
+                orderBy: { order_count: 'desc' },
+            }),
         ]);
-        const foundCatIds = [...new Set(rows.map((r) => r.category_id).filter((x) => x !== null))];
+        const foundCatIds = [
+            ...new Set(rows.map((r) => r.category_id).filter((x) => x !== null)),
+        ];
         const categories = foundCatIds.length
-            ? await this.prisma.categories.findMany({ where: { id: { in: foundCatIds }, status: 1 } })
+            ? await this.prisma.categories.findMany({
+                where: { id: { in: foundCatIds }, status: 1 },
+            })
             : [];
         return {
             total_size,
@@ -279,8 +383,14 @@ let ItemV1Controller = class ItemV1Controller {
             }),
         ]);
         return {
-            items: items.map((i) => ({ ...i, image_full_url: (0, api_v1_helpers_1.fullUrl)('product', i.image) })),
-            stores: stores.map((s) => ({ ...s, logo_full_url: (0, api_v1_helpers_1.fullUrl)('store', s.logo) })),
+            items: items.map((i) => ({
+                ...i,
+                image_full_url: (0, api_v1_helpers_1.fullUrl)('product', i.image),
+            })),
+            stores: stores.map((s) => ({
+                ...s,
+                logo_full_url: (0, api_v1_helpers_1.fullUrl)('store', s.logo),
+            })),
         };
     }
     async itemOrStoreSearch(name = '', moduleHeader, zoneHeader) {
@@ -313,15 +423,21 @@ let ItemV1Controller = class ItemV1Controller {
         return this.getLatest(moduleHeader, zoneHeader, storeId, categoryId, type, limit, offset);
     }
     async getDetails(id) {
-        const item = await this.prisma.items.findUnique({ where: { id: BigInt(id) } });
+        const item = await this.prisma.items.findUnique({
+            where: { id: BigInt(id) },
+        });
         if (!item)
             throw new common_1.NotFoundException('Item not found');
         const [enriched] = await this.enrichItems([item]);
-        const store = await this.prisma.stores.findUnique({ where: { id: item.store_id } });
+        const store = await this.prisma.stores.findUnique({
+            where: { id: item.store_id },
+        });
         return { ...enriched, store: store ? (0, api_v1_helpers_1.formatStoreForApi)(store) : null };
     }
     async getRelated(itemId) {
-        const item = await this.prisma.items.findUnique({ where: { id: BigInt(itemId) } });
+        const item = await this.prisma.items.findUnique({
+            where: { id: BigInt(itemId) },
+        });
         if (!item)
             return [];
         const rows = await this.prisma.items.findMany({
@@ -332,7 +448,9 @@ let ItemV1Controller = class ItemV1Controller {
         return this.enrichItems(rows);
     }
     async getRelatedStoreItems(itemId) {
-        const item = await this.prisma.items.findUnique({ where: { id: BigInt(itemId) } });
+        const item = await this.prisma.items.findUnique({
+            where: { id: BigInt(itemId) },
+        });
         if (!item)
             return [];
         const rows = await this.prisma.items.findMany({
@@ -348,7 +466,12 @@ let ItemV1Controller = class ItemV1Controller {
         const where = { item_id: BigInt(itemId), status: 1 };
         const [total_size, rows] = await Promise.all([
             this.prisma.reviews.count({ where }),
-            this.prisma.reviews.findMany({ where, orderBy: { id: 'desc' }, skip: (page - 1) * take, take }),
+            this.prisma.reviews.findMany({
+                where,
+                orderBy: { id: 'desc' },
+                skip: (page - 1) * take,
+                take,
+            }),
         ]);
         const userIds = [...new Set(rows.map((r) => r.user_id))];
         const users = userIds.length
@@ -357,12 +480,18 @@ let ItemV1Controller = class ItemV1Controller {
                 select: { id: true, f_name: true, l_name: true, image: true },
             })
             : [];
-        const uMap = new Map(users.map((u) => [String(u.id), { ...u, image_full_url: (0, api_v1_helpers_1.fullUrl)('profile', u.image) }]));
+        const uMap = new Map(users.map((u) => [
+            String(u.id),
+            { ...u, image_full_url: (0, api_v1_helpers_1.fullUrl)('profile', u.image) },
+        ]));
         return {
             total_size,
             limit: take,
             offset: page,
-            reviews: rows.map((r) => ({ ...r, customer: uMap.get(String(r.user_id)) || null })),
+            reviews: rows.map((r) => ({
+                ...r,
+                customer: uMap.get(String(r.user_id)) || null,
+            })),
         };
     }
     async getRating(itemId) {
@@ -371,18 +500,31 @@ let ItemV1Controller = class ItemV1Controller {
             select: { rating: true },
         });
         const count = reviews.length;
-        const avg = count ? reviews.reduce((s, r) => s + Number(r.rating || 0), 0) / count : 0;
+        const avg = count
+            ? reviews.reduce((s, r) => s + Number(r.rating || 0), 0) / count
+            : 0;
         return Number(avg.toFixed(2));
     }
     async submitReview(req, body, res) {
-        if (!body?.item_id || !body?.order_id || !body?.comment || body?.rating === undefined) {
-            return res.status(403).json((0, api_v1_helpers_1.apiError)('validation', 'item_id, order_id, comment, and rating are required.'));
+        if (!body?.item_id ||
+            !body?.order_id ||
+            !body?.comment ||
+            body?.rating === undefined) {
+            return res
+                .status(403)
+                .json((0, api_v1_helpers_1.apiError)('validation', 'item_id, order_id, comment, and rating are required.'));
         }
-        const item = await this.prisma.items.findUnique({ where: { id: BigInt(body.item_id) } });
+        const item = await this.prisma.items.findUnique({
+            where: { id: BigInt(body.item_id) },
+        });
         if (!item)
             return res.status(404).json((0, api_v1_helpers_1.apiError)('item_id', 'Item not found'));
         const dup = await this.prisma.reviews.findFirst({
-            where: { item_id: item.id, user_id: BigInt(req.user.sub), order_id: BigInt(body.order_id) },
+            where: {
+                item_id: item.id,
+                user_id: BigInt(req.user.sub),
+                order_id: BigInt(body.order_id),
+            },
         });
         if (dup)
             return res.status(403).json((0, api_v1_helpers_1.apiError)('review', 'Already submitted'));
@@ -405,7 +547,9 @@ let ItemV1Controller = class ItemV1Controller {
             where: { order_id: BigInt(body.order_id) },
             data: { is_reviewed: 1, updated_at: now },
         });
-        return res.status(200).json({ message: 'Review submitted successfully', review });
+        return res
+            .status(200)
+            .json({ message: 'Review submitted successfully', review });
     }
 };
 exports.ItemV1Controller = ItemV1Controller;

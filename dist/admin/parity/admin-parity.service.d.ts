@@ -265,8 +265,8 @@ export declare class AdminParityService {
             amount: import("@prisma/client/runtime/library").Decimal;
             delivery_man_id: bigint | null;
             approved: number;
-            withdrawal_method_id: bigint | null;
             transaction_note: string | null;
+            withdrawal_method_id: bigint | null;
             withdrawal_method_fields: string | null;
         };
     }>;

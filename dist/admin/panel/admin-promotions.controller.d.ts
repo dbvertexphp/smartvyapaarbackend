@@ -538,10 +538,29 @@ export declare class AdminPromotionsController {
     deleteNotification(id: string): Promise<{
         message: string;
     }>;
-    listAdvertisements(status?: string, moduleId?: string): Promise<{
+    private computeAdActive;
+    private getAdLanguages;
+    private parseJsonRecord;
+    private saveAdFile;
+    private syncAdTranslations;
+    private normalizeAdPriorities;
+    getAdvertisementMeta(moduleId?: string): Promise<{
+        total_adds: number;
+        languages: string[];
+    }>;
+    listAdvertisements(mode?: string, adsType?: string, requestType?: string, status?: string, search?: string, moduleId?: string, page?: string, limit?: string): Promise<{
         total: number;
+        page: number;
+        limit: number;
+        total_adds: number;
+        ads_count: number;
+        request_total_count: number;
+        languages: string[];
         data: {
+            active: number;
             store_name: string;
+            store_email: string;
+            store_logo: string | null;
             id: bigint;
             created_at: Date | null;
             updated_at: Date | null;
@@ -568,7 +587,125 @@ export declare class AdminPromotionsController {
             created_by_type: string;
         }[];
     }>;
-    createAdvertisement(body: any): Promise<{
+    getAdvertisementDetails(id: string, moduleId?: string, requestPageType?: string): Promise<{
+        data: {
+            active: number;
+            store: {
+                zone_name: string;
+                text: string;
+                email: string | null;
+                phone: string;
+                id: bigint;
+                zone_id: bigint | null;
+                name: string;
+                address: string | null;
+                logo: string | null;
+                total_order: number;
+            } | null;
+            title_translations: Record<string, string>;
+            description_translations: Record<string, string>;
+            id: bigint;
+            created_at: Date | null;
+            updated_at: Date | null;
+            status: string;
+            module_id: bigint | null;
+            module_type: string | null;
+            description: string | null;
+            store_id: bigint;
+            title: string | null;
+            start_date: Date;
+            end_date: Date;
+            priority: number | null;
+            add_type: string;
+            pause_note: string | null;
+            cancellation_note: string | null;
+            cover_image: string | null;
+            profile_image: string | null;
+            video_attachment: string | null;
+            is_rating_active: number;
+            is_review_active: number;
+            is_paid: number;
+            is_updated: number;
+            created_by_id: bigint;
+            created_by_type: string;
+        };
+        total_adds: number;
+        next_id: number | null;
+        previous_id: number | null;
+        languages: string[];
+    }>;
+    createAdvertisement(body: any, files?: {
+        cover_image?: Express.Multer.File[];
+        profile_image?: Express.Multer.File[];
+        video_attachment?: Express.Multer.File[];
+    }): Promise<{
+        type: string;
+        message: string;
+        advertisement: {
+            id: bigint;
+            created_at: Date | null;
+            updated_at: Date | null;
+            status: string;
+            module_id: bigint | null;
+            module_type: string | null;
+            description: string | null;
+            store_id: bigint;
+            title: string | null;
+            start_date: Date;
+            end_date: Date;
+            priority: number | null;
+            add_type: string;
+            pause_note: string | null;
+            cancellation_note: string | null;
+            cover_image: string | null;
+            profile_image: string | null;
+            video_attachment: string | null;
+            is_rating_active: number;
+            is_review_active: number;
+            is_paid: number;
+            is_updated: number;
+            created_by_id: bigint;
+            created_by_type: string;
+        };
+    }>;
+    updateAdvertisement(id: string, body: any, files?: {
+        cover_image?: Express.Multer.File[];
+        profile_image?: Express.Multer.File[];
+        video_attachment?: Express.Multer.File[];
+    }): Promise<{
+        message: string;
+        advertisement: {
+            id: bigint;
+            created_at: Date | null;
+            updated_at: Date | null;
+            status: string;
+            module_id: bigint | null;
+            module_type: string | null;
+            description: string | null;
+            store_id: bigint;
+            title: string | null;
+            start_date: Date;
+            end_date: Date;
+            priority: number | null;
+            add_type: string;
+            pause_note: string | null;
+            cancellation_note: string | null;
+            cover_image: string | null;
+            profile_image: string | null;
+            video_attachment: string | null;
+            is_rating_active: number;
+            is_review_active: number;
+            is_paid: number;
+            is_updated: number;
+            created_by_id: bigint;
+            created_by_type: string;
+        };
+    }>;
+    copyAdvertisement(id: string, body: any, files?: {
+        cover_image?: Express.Multer.File[];
+        profile_image?: Express.Multer.File[];
+        video_attachment?: Express.Multer.File[];
+    }): Promise<{
         message: string;
         advertisement: {
             id: bigint;
@@ -599,6 +736,75 @@ export declare class AdminPromotionsController {
     }>;
     updateAdvertisementStatus(id: string, body: {
         status: string;
+        pause_note?: string;
+        cancellation_note?: string;
+        approved?: boolean | number;
+    }): Promise<{
+        message: string;
+        advertisement: {
+            id: bigint;
+            created_at: Date | null;
+            updated_at: Date | null;
+            status: string;
+            module_id: bigint | null;
+            module_type: string | null;
+            description: string | null;
+            store_id: bigint;
+            title: string | null;
+            start_date: Date;
+            end_date: Date;
+            priority: number | null;
+            add_type: string;
+            pause_note: string | null;
+            cancellation_note: string | null;
+            cover_image: string | null;
+            profile_image: string | null;
+            video_attachment: string | null;
+            is_rating_active: number;
+            is_review_active: number;
+            is_paid: number;
+            is_updated: number;
+            created_by_id: bigint;
+            created_by_type: string;
+        };
+    }>;
+    toggleAdvertisementPaidStatus(id: string): Promise<{
+        message: string;
+        advertisement: {
+            id: bigint;
+            created_at: Date | null;
+            updated_at: Date | null;
+            status: string;
+            module_id: bigint | null;
+            module_type: string | null;
+            description: string | null;
+            store_id: bigint;
+            title: string | null;
+            start_date: Date;
+            end_date: Date;
+            priority: number | null;
+            add_type: string;
+            pause_note: string | null;
+            cancellation_note: string | null;
+            cover_image: string | null;
+            profile_image: string | null;
+            video_attachment: string | null;
+            is_rating_active: number;
+            is_review_active: number;
+            is_paid: number;
+            is_updated: number;
+            created_by_id: bigint;
+            created_by_type: string;
+        };
+    }>;
+    updateAdvertisementPriority(id: string, body: {
+        priority_value?: number | string | null;
+    }): Promise<{
+        message: string;
+    }>;
+    updateAdvertisementDate(id: string, body: {
+        start_date: string;
+        end_date: string;
     }): Promise<{
         message: string;
         advertisement: {

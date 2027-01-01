@@ -11,19 +11,23 @@ import {
 
 const normalizePhone = ({ value }: { value: unknown }) => {
   if (typeof value !== 'string') return value;
-
   const phone = value.trim();
+  if (!phone) return undefined;
   return /^\d{10}$/.test(phone) ? `+91${phone}` : phone;
 };
 
-const normalizeEmail = ({ value }: { value: unknown }) =>
-  typeof value === 'string' ? value.trim().toLowerCase() : value;
+const normalizeEmail = ({ value }: { value: unknown }) => {
+  if (typeof value !== 'string') return value;
+  const email = value.trim().toLowerCase();
+  return email || undefined;
+};
 
 export class UserLoginDto {
   @Transform(normalizePhone)
   @ValidateIf(
     (dto: UserLoginDto) =>
-      dto.login_type?.trim().toLowerCase() === 'otp' || dto.phone !== undefined,
+      dto.login_type?.trim().toLowerCase() === 'otp' ||
+      (typeof dto.phone === 'string' && dto.phone.trim().length > 0),
   )
   @IsString()
   @IsNotEmpty()
@@ -37,7 +41,7 @@ export class UserLoginDto {
   )
   @IsString()
   @IsNotEmpty()
-  @IsIn(['otp', 'password', 'manual'])
+  @IsIn(['otp', 'password', 'manual', 'social'])
   login_type!: string;
 
   @IsOptional()
@@ -57,7 +61,7 @@ export class UserLoginDto {
   verified?: string;
 
   @Transform(normalizeEmail)
-  @ValidateIf((dto: UserLoginDto) => dto.email !== undefined)
+  @ValidateIf((dto: UserLoginDto) => typeof dto.email === 'string' && dto.email.trim().length > 0)
   @IsEmail()
   email?: string;
 
@@ -77,7 +81,8 @@ export class UserLoginDto {
   @ValidateIf(
     (dto: UserLoginDto) =>
       dto.login_type?.trim().toLowerCase() === 'otp' &&
-      dto.otp !== undefined,
+      typeof dto.otp === 'string' &&
+      dto.otp.trim().length > 0,
   )
   @IsString()
   @IsNotEmpty()

@@ -1,6 +1,7 @@
 import { Logger, ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { NestExpressApplication } from '@nestjs/platform-express';
+import * as fs from 'fs';
 import { join } from 'path';
 import { AppModule } from './app.module';
 
@@ -13,11 +14,16 @@ async function bootstrap() {
   const port = Number(process.env.PORT ?? 3001);
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
 
-  app.useStaticAssets(join(process.cwd(), 'uploads'), { prefix: '/uploads/' });
-  app.useStaticAssets(
-    'D:\\dentist\\html_latest_2026-12-29\\html\\storage\\app\\public',
-    { prefix: '/storage/' },
-  );
+  const uploadsDir = join(process.cwd(), 'uploads');
+  const storageDir = process.env.STORAGE_PATH || join(process.cwd(), 'storage');
+  fs.mkdirSync(uploadsDir, { recursive: true });
+  fs.mkdirSync(storageDir, { recursive: true });
+
+  // Serve newly uploaded images and existing storage images cleanly from inside backend
+  app.useStaticAssets(uploadsDir, { prefix: '/uploads/' });
+  app.useStaticAssets(storageDir, { prefix: '/uploads/' });
+  app.useStaticAssets(uploadsDir, { prefix: '/storage/' });
+  app.useStaticAssets(storageDir, { prefix: '/storage/' });
 
   const allowedOrigins = [
     'http://localhost:4200',

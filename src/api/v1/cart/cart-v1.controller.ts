@@ -24,16 +24,6 @@ import {
   parseZoneIds,
 } from '../common/api-v1.helpers';
 
-/**
- * Full Laravel parity for:
- * - CartController (get_carts, add_to_cart, update_cart, remove_cart_item, remove_cart)
- * - WishlistController (wish_list, add_to_wishlist, remove_from_wishlist)
- * - NotificationController (get_notifications)
- * - WalletController (transactions)
- * - LoyaltyPointController (transactions)
- * - CouponController (list, apply)
- * - CashBackController (list, getCashback)
- */
 @Controller('v1')
 export class CartV1Controller {
   constructor(

@@ -273,36 +273,61 @@ let UserAuthService = class UserAuthService {
                 dto.email ||
                 dto.phone ||
                 '').trim();
-            const isEmail = dto.field_type === 'email' ||
-                (!dto.field_type && identifier.includes('@'));
+            const fieldType = (dto.field_type || '').trim().toLowerCase();
+            const isEmail = fieldType === 'email' ||
+                (fieldType !== 'phone' && identifier.includes('@'));
             if (!identifier) {
-                throw new common_1.BadRequestException('Provide either a phone number or email for login.');
+                throw new common_1.BadRequestException({
+                    errors: [{ code: 'email_or_phone', message: 'Provide either a phone number or email for login.' }],
+                });
+            }
+            const digits = identifier.replace(/\D/g, '');
+            const phoneOrClauses = [{ phone: identifier }];
+            if (/^\d{10}$/.test(digits)) {
+                phoneOrClauses.push({ phone: `+91${digits}` }, { phone: `91${digits}` });
+            }
+            if (digits.length >= 10) {
+                phoneOrClauses.push({ phone: { endsWith: digits.slice(-10) } });
             }
             const user = isEmail
                 ? await this.prisma.users.findFirst({
-                    where: { email: identifier.toLowerCase() },
+                    where: { email: { equals: identifier, mode: 'insensitive' } },
                 })
                 : await this.prisma.users.findFirst({
-                    where: {
-                        OR: [
-                            { phone: identifier },
-                            {
-                                phone: { endsWith: identifier.replace(/\D/g, '').slice(-10) },
-                            },
-                        ],
-                    },
+                    where: { OR: phoneOrClauses },
                 });
             if (!user?.password ||
                 !(await this.compareLaravelPassword(dto.password ?? '', user.password))) {
-                throw new common_1.UnauthorizedException('User credential does not match');
+                throw new common_1.UnauthorizedException({
+                    errors: [{ code: 'auth-001', message: 'User credential does not match' }],
+                });
             }
             if (!user.status) {
-                throw new common_1.BadRequestException('Your account is blocked');
+                throw new common_1.BadRequestException({
+                    errors: [{ code: 'auth-003', message: 'Your account is blocked' }],
+                });
             }
+            const now = new Date();
+            const refCode = user.ref_code ||
+                `SV${String(user.id)}${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+            await this.prisma.users.update({
+                where: { id: user.id },
+                data: {
+                    login_medium: 'manual',
+                    ...(user.ref_code ? {} : { ref_code: refCode }),
+                    updated_at: now,
+                },
+            });
             const isPersonalInfo = user.f_name ? 1 : 0;
-            const accessToken = isPersonalInfo
+            const accessToken = isPersonalInfo === 1
                 ? await this.userAccessTokenService.generateAccessToken(user)
                 : null;
+            if (isPersonalInfo === 1 && dto.guest_id && /^\d+$/.test(String(dto.guest_id))) {
+                await this.prisma.carts.updateMany({
+                    where: { user_id: BigInt(dto.guest_id), is_guest: 1 },
+                    data: { user_id: user.id, is_guest: 0, updated_at: now },
+                });
+            }
             return {
                 token: accessToken,
                 is_phone_verified: 1,

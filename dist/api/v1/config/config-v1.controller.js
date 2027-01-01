@@ -42,19 +42,33 @@ let ConfigV1Controller = class ConfigV1Controller {
         });
         return tr?.value || row.value || '';
     }
+    parsePgPolygon(coordsText) {
+        const pts = [];
+        const regex = /\(([-\d.]+),([-\d.]+)\)/g;
+        let m;
+        while ((m = regex.exec(coordsText || '')) !== null) {
+            const lng = parseFloat(m[1]);
+            const lat = parseFloat(m[2]);
+            if (Number.isFinite(lat) && Number.isFinite(lng))
+                pts.push({ lat, lng });
+        }
+        return pts;
+    }
     async getAllZonesWithCoords(onlyActive = false) {
         const rows = await this.prisma.$queryRaw `
       SELECT id, name, display_name, status, cash_on_delivery, digital_payment,
              offline_payment, increased_delivery_fee, increased_delivery_fee_status,
              increase_delivery_charge_message, created_at, updated_at,
-             CASE WHEN coordinates IS NOT NULL THEN ST_AsGeoJSON(coordinates) ELSE NULL END AS geojson
+             CASE WHEN coordinates IS NOT NULL THEN coordinates::text ELSE NULL END AS coords_text
       FROM zones
       ORDER BY id ASC
     `;
         const filtered = onlyActive ? rows.filter((z) => Number(z.status) === 1) : rows;
         return filtered.map((z) => {
-            const formated_coordinates = (0, api_v1_helpers_1.extractPolygonFromGeoJson)(z.geojson);
-            const { geojson, ...rest } = z;
+            const formated_coordinates = z.coords_text?.trim().startsWith('{')
+                ? (0, api_v1_helpers_1.extractPolygonFromGeoJson)(z.coords_text)
+                : this.parsePgPolygon(z.coords_text);
+            const { coords_text, ...rest } = z;
             return { ...rest, formated_coordinates };
         });
     }
@@ -638,6 +652,132 @@ let ConfigV1Controller = class ConfigV1Controller {
             available_zone_list: zones,
         };
     }
+    async adminLandingHome() {
+        const [dataRows, bizRows, modules, promos, features, criterias, testimonials, socials, zones, mzLinks,] = await Promise.all([
+            this.prisma.data_settings.findMany({ where: { type: 'admin_landing_page' } }),
+            this.prisma.business_settings.findMany({
+                where: {
+                    key: {
+                        in: [
+                            'business_name',
+                            'logo',
+                            'icon',
+                            'email_address',
+                            'phone',
+                            'address',
+                            'footer_text',
+                            'system_language',
+                            'backgroundChange',
+                            'toggle_store_registration',
+                            'toggle_dm_registration',
+                        ],
+                    },
+                },
+            }),
+            this.prisma.modules.findMany({ where: { status: 1 }, orderBy: { id: 'asc' } }),
+            this.prisma.admin_promotional_banners.findMany({ where: { status: 1 }, orderBy: { id: 'desc' } }),
+            this.prisma.admin_features.findMany({ where: { status: 1 }, orderBy: { id: 'desc' } }),
+            this.prisma.admin_special_criterias.findMany({ where: { status: 1 }, orderBy: { id: 'desc' } }),
+            this.prisma.admin_testimonials.findMany({ where: { status: 1 }, orderBy: { id: 'desc' } }),
+            this.prisma.social_media.findMany({ where: { status: 1 }, orderBy: { id: 'asc' } }),
+            this.prisma.zones.findMany({ where: { status: 1 }, select: { id: true, name: true, display_name: true }, orderBy: { name: 'asc' } }),
+            this.prisma.module_zone.findMany({ select: { zone_id: true, module_id: true } }),
+        ]);
+        const s = {};
+        for (const r of dataRows)
+            if (r.key)
+                s[r.key] = r.value ?? '';
+        const b = {};
+        for (const r of bizRows)
+            if (r.key)
+                b[r.key] = r.value ?? '';
+        const modNameMap = new Map(modules.map((m) => [String(m.id), m.module_name]));
+        const availableZoneList = zones.map((z) => ({
+            id: Number(z.id),
+            name: z.name,
+            display_name: z.display_name || z.name,
+            modules: mzLinks
+                .filter((l) => String(l.zone_id) === String(z.id))
+                .map((l) => modNameMap.get(String(l.module_id)))
+                .filter(Boolean),
+        }));
+        return {
+            business_name: b['business_name'] || 'Smart Vyapaar',
+            logo_full_url: (0, api_v1_helpers_1.fullUrl)('business', b['logo']),
+            icon_full_url: (0, api_v1_helpers_1.fullUrl)('business', b['icon']),
+            email: b['email_address'] || '',
+            phone: b['phone'] || '',
+            address: b['address'] || '',
+            footer_text: b['footer_text'] || 'Copyright ©2025 Bizops Smart Solutions Pvt Ltd. All rights reserved.',
+            toggle_store_registration: Number(b['toggle_store_registration'] ?? 1),
+            toggle_dm_registration: Number(b['toggle_dm_registration'] ?? 1),
+            refund_policy_status: Number(s['refund_policy_status'] ?? 0),
+            shipping_policy_status: Number(s['shipping_policy_status'] ?? 0),
+            cancellation_policy_status: Number(s['cancellation_policy_status'] ?? 0),
+            background_colors: (0, api_v1_helpers_1.parseJson)(s['backgroundChange'] || b['backgroundChange'], { primary_1_hex: '#291c8d', primary_1_rgb: '41, 28, 141', primary_2_hex: '#e0b230', primary_2_rgb: '224, 178, 48' }),
+            languages: (0, api_v1_helpers_1.parseJson)(b['system_language'], [{ code: 'en', status: 1, default: true }]),
+            fixed_header_title: s['fixed_header_title'] || 'Apka Apna Smart Business Expert',
+            fixed_header_sub_title: s['fixed_header_sub_title'] || 'More than just a reliable eCommerce platform',
+            fixed_module_title: s['fixed_module_title'] || 'Your eCommerce venture starts here !',
+            fixed_module_sub_title: s['fixed_module_sub_title'] || 'Enjoy all services in one platform',
+            fixed_referal_title: s['fixed_referal_title'] || 'Earn point by',
+            fixed_referal_sub_title: s['fixed_referal_sub_title'] || 'Refer Your Friend',
+            fixed_newsletter_title: s['fixed_newsletter_title'] || 'Sign Up to Our Newsletter',
+            fixed_newsletter_sub_title: s['fixed_newsletter_sub_title'] || 'Receive Latest News, Updates and Many Other News Every Week',
+            fixed_footer_article_title: s['fixed_footer_article_title'] || 'Smart Vyapaar is a complete multivendor eCommerce solution.',
+            fixed_link: (0, api_v1_helpers_1.parseJson)(s['fixed_link'], null),
+            feature_title: s['feature_title'] || 'Why Choose Smart Vyapaar',
+            feature_short_description: s['feature_short_description'] || '',
+            earning_title: s['earning_title'] || '',
+            earning_sub_title: s['earning_sub_title'] || '',
+            earning_seller_image_full_url: (0, api_v1_helpers_1.fullUrl)('earning', s['earning_seller_image']),
+            earning_delivery_image_full_url: (0, api_v1_helpers_1.fullUrl)('earning', s['earning_delivery_image']),
+            seller_app_earning_links: (0, api_v1_helpers_1.parseJson)(s['seller_app_earning_links'], null),
+            dm_app_earning_links: (0, api_v1_helpers_1.parseJson)(s['dm_app_earning_links'], null),
+            why_choose_title: s['why_choose_title'] || '',
+            available_zone_status: Number(s['available_zone_status'] || 0),
+            available_zone_title: s['available_zone_title'] || 'Available Delivery Areas / Zones',
+            available_zone_short_description: s['available_zone_short_description'] || '',
+            available_zone_image_full_url: (0, api_v1_helpers_1.fullUrl)('available_zone_image', s['available_zone_image']),
+            available_zone_list: availableZoneList,
+            counter_section: (0, api_v1_helpers_1.parseJson)(s['counter_section'], null),
+            download_user_app_title: s['download_user_app_title'] || 'Download User App',
+            download_user_app_sub_title: s['download_user_app_sub_title'] || '',
+            download_user_app_image_full_url: (0, api_v1_helpers_1.fullUrl)('download_user_app_image', s['download_user_app_image']),
+            download_user_app_links: (0, api_v1_helpers_1.parseJson)(s['download_user_app_links'], null),
+            testimonial_title: s['testimonial_title'] || 'What Our Customers Say',
+            contact_us_title: s['contact_us_title'] || 'Contact Us',
+            contact_us_sub_title: s['contact_us_sub_title'] || '',
+            contact_us_image_full_url: (0, api_v1_helpers_1.fullUrl)('contact_us_image', s['contact_us_image']),
+            opening_time: s['opening_time'] || '',
+            closing_time: s['closing_time'] || '',
+            opening_day: s['opening_day'] || '',
+            closing_day: s['closing_day'] || '',
+            modules: modules.map((m) => ({
+                ...m,
+                icon_full_url: (0, api_v1_helpers_1.fullUrl)('module', m.icon),
+                thumbnail_full_url: (0, api_v1_helpers_1.fullUrl)('module', m.thumbnail),
+            })),
+            promotional_banners: promos.map((p) => ({
+                ...p,
+                image_full_url: (0, api_v1_helpers_1.fullUrl)('promotional_banner', p.image),
+            })),
+            features: features.map((f) => ({
+                ...f,
+                image_full_url: (0, api_v1_helpers_1.fullUrl)('admin_feature', f.image),
+            })),
+            criterias: criterias.map((c) => ({
+                ...c,
+                image_full_url: (0, api_v1_helpers_1.fullUrl)('special_criteria', c.image),
+            })),
+            testimonials: testimonials.map((t) => ({
+                ...t,
+                reviewer_image_full_url: (0, api_v1_helpers_1.fullUrl)('reviewer_image', t.reviewer_image),
+                company_image_full_url: (0, api_v1_helpers_1.fullUrl)('reviewer_company_image', t.company_image),
+            })),
+            social_media: socials,
+        };
+    }
     async extraCharge(distance, res) {
         if (distance === undefined || distance === '') {
             return res.status(403).json((0, api_v1_helpers_1.apiError)('distance', 'The distance field is required.'));
@@ -851,6 +991,12 @@ __decorate([
     __metadata("design:paramtypes", []),
     __metadata("design:returntype", Promise)
 ], ConfigV1Controller.prototype, "flutterLandingPage", null);
+__decorate([
+    (0, common_1.Get)('admin-landing-home'),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", []),
+    __metadata("design:returntype", Promise)
+], ConfigV1Controller.prototype, "adminLandingHome", null);
 __decorate([
     (0, common_1.Get)('vehicle/extra_charge'),
     __param(0, (0, common_1.Query)('distance')),

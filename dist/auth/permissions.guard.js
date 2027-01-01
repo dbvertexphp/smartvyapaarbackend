@@ -29,7 +29,7 @@ let PermissionsGuard = class PermissionsGuard {
         if (!required || required.length === 0)
             return true;
         const req = context.switchToHttp().getRequest();
-        const user = req.user;
+        const user = req.user ?? req.admin;
         if (!user)
             throw new common_1.ForbiddenException('Access denied');
         const adminId = user.sub ?? user.id;

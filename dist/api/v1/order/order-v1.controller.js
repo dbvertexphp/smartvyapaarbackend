@@ -40,18 +40,43 @@ let OrderV1Controller = class OrderV1Controller {
         if (!orders.length)
             return [];
         const orderIds = orders.map((o) => o.id);
-        const storeIds = [...new Set(orders.map((o) => o.store_id).filter((x) => x !== null))];
-        const dmIds = [...new Set(orders.map((o) => o.delivery_man_id).filter((x) => x !== null))];
-        const parcelIds = [...new Set(orders.map((o) => o.parcel_category_id).filter((x) => x !== null))];
+        const storeIds = [
+            ...new Set(orders.map((o) => o.store_id).filter((x) => x !== null)),
+        ];
+        const dmIds = [
+            ...new Set(orders
+                .map((o) => o.delivery_man_id)
+                .filter((x) => x !== null)),
+        ];
+        const parcelIds = [
+            ...new Set(orders
+                .map((o) => o.parcel_category_id)
+                .filter((x) => x !== null)),
+        ];
         const [stores, dms, parcels, refunds, detailCounts] = await Promise.all([
-            storeIds.length ? this.prisma.stores.findMany({ where: { id: { in: storeIds } } }) : Promise.resolve([]),
-            dmIds.length ? this.prisma.delivery_men.findMany({ where: { id: { in: dmIds } } }) : Promise.resolve([]),
-            parcelIds.length ? this.prisma.parcel_categories.findMany({ where: { id: { in: parcelIds } } }) : Promise.resolve([]),
+            storeIds.length
+                ? this.prisma.stores.findMany({ where: { id: { in: storeIds } } })
+                : Promise.resolve([]),
+            dmIds.length
+                ? this.prisma.delivery_men.findMany({ where: { id: { in: dmIds } } })
+                : Promise.resolve([]),
+            parcelIds.length
+                ? this.prisma.parcel_categories.findMany({
+                    where: { id: { in: parcelIds } },
+                })
+                : Promise.resolve([]),
             this.prisma.refunds.findMany({ where: { order_id: { in: orderIds } } }),
-            this.prisma.order_details.groupBy({ by: ['order_id'], where: { order_id: { in: orderIds } }, _count: { id: true } }),
+            this.prisma.order_details.groupBy({
+                by: ['order_id'],
+                where: { order_id: { in: orderIds } },
+                _count: { id: true },
+            }),
         ]);
         const storeMap = new Map(stores.map((s) => [String(s.id), (0, api_v1_helpers_1.formatStoreForApi)(s)]));
-        const dmMap = new Map(dms.map((d) => [String(d.id), { ...d, image_full_url: (0, api_v1_helpers_1.fullUrl)('delivery-man', d.image) }]));
+        const dmMap = new Map(dms.map((d) => [
+            String(d.id),
+            { ...d, image_full_url: (0, api_v1_helpers_1.fullUrl)('delivery-man', d.image) },
+        ]));
         const parcelMap = new Map(parcels.map((p) => [String(p.id), p]));
         const refundMap = new Map(refunds.map((r) => [String(r.order_id), r]));
         const countMap = new Map(detailCounts.map((c) => [String(c.order_id), c._count.id]));
@@ -66,8 +91,12 @@ let OrderV1Controller = class OrderV1Controller {
                 dm_tips: Number(o.dm_tips || 0),
                 delivery_address: (0, api_v1_helpers_1.parseJson)(o.delivery_address, null),
                 store: o.store_id ? storeMap.get(String(o.store_id)) || null : null,
-                delivery_man: o.delivery_man_id ? dmMap.get(String(o.delivery_man_id)) || null : null,
-                parcel_category: o.parcel_category_id ? parcelMap.get(String(o.parcel_category_id)) || null : null,
+                delivery_man: o.delivery_man_id
+                    ? dmMap.get(String(o.delivery_man_id)) || null
+                    : null,
+                parcel_category: o.parcel_category_id
+                    ? parcelMap.get(String(o.parcel_category_id)) || null
+                    : null,
                 details_count: countMap.get(String(o.id)) ?? 0,
                 refund_cancellation_note: ref?.admin_note ?? null,
                 refund_customer_note: ref?.customer_note ?? null,
@@ -81,7 +110,12 @@ let OrderV1Controller = class OrderV1Controller {
         const where = { status: 1, ...(t ? { user_type: t } : {}) };
         const [total_size, data] = await Promise.all([
             this.prisma.order_cancel_reasons.count({ where }),
-            this.prisma.order_cancel_reasons.findMany({ where, skip: (page - 1) * take, take, orderBy: { id: 'desc' } }),
+            this.prisma.order_cancel_reasons.findMany({
+                where,
+                skip: (page - 1) * take,
+                take,
+                orderBy: { id: 'desc' },
+            }),
         ]);
         return { total_size, limit: String(limit), offset: String(offset), data };
     }
@@ -107,7 +141,12 @@ let OrderV1Controller = class OrderV1Controller {
         const where = { status: 1 };
         const [total_size, data] = await Promise.all([
             this.prisma.parcel_delivery_instructions.count({ where }),
-            this.prisma.parcel_delivery_instructions.findMany({ where, skip: (page - 1) * take, take, orderBy: { id: 'desc' } }),
+            this.prisma.parcel_delivery_instructions.findMany({
+                where,
+                skip: (page - 1) * take,
+                take,
+                orderBy: { id: 'desc' },
+            }),
         ]);
         return { total_size, limit: String(limit), offset: String(offset), data };
     }
@@ -143,7 +182,9 @@ let OrderV1Controller = class OrderV1Controller {
             select: { store_id: true },
             take: 100,
         });
-        const storeIds = [...new Set(prevOrders.map((o) => o.store_id).filter(Boolean))];
+        const storeIds = [
+            ...new Set(prevOrders.map((o) => o.store_id).filter(Boolean)),
+        ];
         if (!storeIds.length)
             return res.status(200).json([]);
         const stores = await this.prisma.stores.findMany({
@@ -173,7 +214,9 @@ let OrderV1Controller = class OrderV1Controller {
     async listOrders(req, guestId, limit = '20', offset = '1', res) {
         const authUser = await (0, api_v1_helpers_1.extractOptionalUserId)(req, this.tokenService);
         if (!authUser && !guestId)
-            return res.status(403).json((0, api_v1_helpers_1.apiError)('guest_id', 'The guest id field is required.'));
+            return res
+                .status(403)
+                .json((0, api_v1_helpers_1.apiError)('guest_id', 'The guest id field is required.'));
         const take = Math.min(100, Math.max(1, Number(limit) || 20));
         const page = Math.max(1, Number(offset) || 1);
         const where = {
@@ -184,7 +227,12 @@ let OrderV1Controller = class OrderV1Controller {
         };
         const [total_size, rows] = await Promise.all([
             this.prisma.orders.count({ where }),
-            this.prisma.orders.findMany({ where, orderBy: { id: 'desc' }, skip: (page - 1) * take, take }),
+            this.prisma.orders.findMany({
+                where,
+                orderBy: { id: 'desc' },
+                skip: (page - 1) * take,
+                take,
+            }),
         ]);
         return res.status(200).json({
             total_size,
@@ -196,7 +244,9 @@ let OrderV1Controller = class OrderV1Controller {
     async runningOrders(req, guestId, limit = '20', offset = '1', res) {
         const authUser = await (0, api_v1_helpers_1.extractOptionalUserId)(req, this.tokenService);
         if (!authUser && !guestId)
-            return res.status(403).json((0, api_v1_helpers_1.apiError)('guest_id', 'The guest id field is required.'));
+            return res
+                .status(403)
+                .json((0, api_v1_helpers_1.apiError)('guest_id', 'The guest id field is required.'));
         const take = Math.min(100, Math.max(1, Number(limit) || 20));
         const page = Math.max(1, Number(offset) || 1);
         const where = {
@@ -207,7 +257,12 @@ let OrderV1Controller = class OrderV1Controller {
         };
         const [total_size, rows] = await Promise.all([
             this.prisma.orders.count({ where }),
-            this.prisma.orders.findMany({ where, orderBy: { id: 'desc' }, skip: (page - 1) * take, take }),
+            this.prisma.orders.findMany({
+                where,
+                orderBy: { id: 'desc' },
+                skip: (page - 1) * take,
+                take,
+            }),
         ]);
         return res.status(200).json({
             total_size,
@@ -218,7 +273,9 @@ let OrderV1Controller = class OrderV1Controller {
     }
     async orderDetails(req, orderId, res) {
         if (!orderId)
-            return res.status(403).json((0, api_v1_helpers_1.apiError)('order_id', 'The order id field is required.'));
+            return res
+                .status(403)
+                .json((0, api_v1_helpers_1.apiError)('order_id', 'The order id field is required.'));
         const authUser = await (0, api_v1_helpers_1.extractOptionalUserId)(req, this.tokenService);
         const order = await this.prisma.orders.findFirst({
             where: {
@@ -228,7 +285,9 @@ let OrderV1Controller = class OrderV1Controller {
         });
         if (!order)
             return res.status(404).json((0, api_v1_helpers_1.apiError)('order', 'Not found'));
-        const details = await this.prisma.order_details.findMany({ where: { order_id: order.id } });
+        const details = await this.prisma.order_details.findMany({
+            where: { order_id: order.id },
+        });
         if (details.length > 0) {
             let grandDiscount = 0;
             let grandSelling = 0;
@@ -269,9 +328,13 @@ let OrderV1Controller = class OrderV1Controller {
         return res.status(404).json((0, api_v1_helpers_1.apiError)('order', 'Not found'));
     }
     async getInvoiceDownloadUrl(id, res) {
-        const order = await this.prisma.orders.findUnique({ where: { id: BigInt(id) } });
+        const order = await this.prisma.orders.findUnique({
+            where: { id: BigInt(id) },
+        });
         if (!order)
-            return res.status(404).json({ status: false, message: 'Order data not found' });
+            return res
+                .status(404)
+                .json({ status: false, message: 'Order data not found' });
         const downloadUrl = `${api_v1_helpers_1.APP_BASE_URL}/api/admin/order/details/${order.id}`;
         return res.status(200).json({
             status: true,
@@ -284,7 +347,9 @@ let OrderV1Controller = class OrderV1Controller {
         const authUser = await (0, api_v1_helpers_1.extractOptionalUserId)(req, this.tokenService);
         const uid = authUser ?? (body?.guest_id ? BigInt(body.guest_id) : null);
         if (!uid)
-            return res.status(403).json((0, api_v1_helpers_1.apiError)('guest_id', 'User authentication or guest_id is required.'));
+            return res
+                .status(403)
+                .json((0, api_v1_helpers_1.apiError)('guest_id', 'User authentication or guest_id is required.'));
         const moduleId = (0, api_v1_helpers_1.parseModuleId)(moduleHeader) ?? BigInt(body.module_id || 2);
         const zoneIds = (0, api_v1_helpers_1.parseZoneIds)(zoneHeader);
         const now = new Date();
@@ -308,11 +373,13 @@ let OrderV1Controller = class OrderV1Controller {
                 user_id: uid,
                 store_id: body.store_id ? BigInt(body.store_id) : null,
                 module_id: moduleId,
-                zone_id: body.zone_id ? BigInt(body.zone_id) : zoneIds[0] ?? null,
+                zone_id: body.zone_id ? BigInt(body.zone_id) : (zoneIds[0] ?? null),
                 order_amount: Number(body.order_amount || 0),
                 coupon_discount_amount: Number(body.coupon_discount_amount || 0),
                 coupon_code: body.coupon_code || null,
-                payment_status: isCod || body.payment_method === 'offline_payment' ? 'unpaid' : 'paid',
+                payment_status: isCod || body.payment_method === 'offline_payment'
+                    ? 'unpaid'
+                    : 'paid',
                 order_status: body.payment_method === 'digital_payment' ? 'failed' : 'pending',
                 total_tax_amount: Number(body.total_tax_amount || 0),
                 payment_method: body.payment_method || 'cash_on_delivery',
@@ -328,8 +395,12 @@ let OrderV1Controller = class OrderV1Controller {
                 cutlery: body.cutlery ? 1 : 0,
                 unavailable_item_note: body.unavailable_item_note || null,
                 delivery_instruction: body.delivery_instruction || null,
-                parcel_category_id: body.parcel_category_id ? BigInt(body.parcel_category_id) : null,
-                receiver_details: body.receiver_details ? JSON.stringify(body.receiver_details) : null,
+                parcel_category_id: body.parcel_category_id
+                    ? BigInt(body.parcel_category_id)
+                    : null,
+                receiver_details: body.receiver_details
+                    ? JSON.stringify(body.receiver_details)
+                    : null,
                 charge_payer: body.charge_payer || null,
                 distance: Number(body.distance || 0),
                 otp: String(Math.floor(1000 + Math.random() * 9000)),
@@ -341,19 +412,27 @@ let OrderV1Controller = class OrderV1Controller {
         let cartItems = Array.isArray(body.cart) ? body.cart : [];
         if (!cartItems.length && body.order_type !== 'parcel') {
             cartItems = await this.prisma.carts.findMany({
-                where: { user_id: uid, is_guest: authUser ? 0 : 1, module_id: moduleId },
+                where: {
+                    user_id: uid,
+                    is_guest: authUser ? 0 : 1,
+                    module_id: moduleId,
+                },
             });
         }
         if (cartItems.length) {
             for (const c of cartItems) {
                 const item = c.item_id
-                    ? await this.prisma.items.findUnique({ where: { id: BigInt(c.item_id) } })
+                    ? await this.prisma.items.findUnique({
+                        where: { id: BigInt(c.item_id) },
+                    })
                     : null;
                 await this.prisma.order_details.create({
                     data: {
                         order_id: order.id,
                         item_id: c.item_id ? BigInt(c.item_id) : null,
-                        item_campaign_id: c.item_campaign_id ? BigInt(c.item_campaign_id) : null,
+                        item_campaign_id: c.item_campaign_id
+                            ? BigInt(c.item_campaign_id)
+                            : null,
                         item_details: item ? JSON.stringify((0, api_v1_helpers_1.formatItemForApi)(item)) : null,
                         price: Number(c.price ?? item?.price ?? 0),
                         quantity: Number(c.quantity || 1),
@@ -361,8 +440,12 @@ let OrderV1Controller = class OrderV1Controller {
                         discount_type: c.discount_type || 'discount_on_product',
                         tax_amount: Number(c.tax_amount || 0),
                         variant: c.variant || '',
-                        variation: typeof c.variation === 'string' ? c.variation : JSON.stringify(c.variation || []),
-                        add_ons: typeof c.add_ons === 'string' ? c.add_ons : JSON.stringify(c.add_ons || []),
+                        variation: typeof c.variation === 'string'
+                            ? c.variation
+                            : JSON.stringify(c.variation || []),
+                        add_ons: typeof c.add_ons === 'string'
+                            ? c.add_ons
+                            : JSON.stringify(c.add_ons || []),
                         created_at: now,
                         updated_at: now,
                     },
@@ -372,17 +455,29 @@ let OrderV1Controller = class OrderV1Controller {
                         where: { id: item.id },
                         data: {
                             order_count: (item.order_count || 0) + 1,
-                            stock: item.stock !== null ? Math.max(0, Number(item.stock) - Number(c.quantity || 1)) : item.stock,
+                            stock: item.stock !== null
+                                ? Math.max(0, Number(item.stock) - Number(c.quantity || 1))
+                                : item.stock,
                         },
                     });
                 }
             }
             await this.prisma.carts.deleteMany({
-                where: { user_id: uid, is_guest: authUser ? 0 : 1, module_id: moduleId },
+                where: {
+                    user_id: uid,
+                    is_guest: authUser ? 0 : 1,
+                    module_id: moduleId,
+                },
             });
         }
         await this.prisma.order_references.create({
-            data: { order_id: order.id, is_reviewed: 0, is_review_canceled: 0, created_at: now, updated_at: now },
+            data: {
+                order_id: order.id,
+                is_reviewed: 0,
+                is_review_canceled: 0,
+                created_at: now,
+                updated_at: now,
+            },
         });
         return res.status(200).json({
             message: 'Order placed successfully',
@@ -397,9 +492,13 @@ let OrderV1Controller = class OrderV1Controller {
         const authUser = await (0, api_v1_helpers_1.extractOptionalUserId)(req, this.tokenService);
         const uid = authUser ?? (body?.guest_id ? BigInt(body.guest_id) : null);
         if (!uid)
-            return res.status(403).json((0, api_v1_helpers_1.apiError)('guest_id', 'User authentication or guest_id is required.'));
+            return res
+                .status(403)
+                .json((0, api_v1_helpers_1.apiError)('guest_id', 'User authentication or guest_id is required.'));
         if (!body?.store_id)
-            return res.status(403).json((0, api_v1_helpers_1.apiError)('store_id', 'store_id is required.'));
+            return res
+                .status(403)
+                .json((0, api_v1_helpers_1.apiError)('store_id', 'store_id is required.'));
         const savedAttachments = [];
         if (files?.length) {
             const dir = (0, path_1.join)(process.cwd(), 'uploads', 'order');
@@ -417,7 +516,7 @@ let OrderV1Controller = class OrderV1Controller {
                 user_id: uid,
                 store_id: BigInt(body.store_id),
                 module_id: (0, api_v1_helpers_1.parseModuleId)(moduleHeader) ?? BigInt(body.module_id || 2),
-                zone_id: body.zone_id ? BigInt(body.zone_id) : zoneIds[0] ?? null,
+                zone_id: body.zone_id ? BigInt(body.zone_id) : (zoneIds[0] ?? null),
                 order_amount: Number(body.order_amount || 0),
                 delivery_charge: Number(body.delivery_charge || 0),
                 payment_method: 'cash_on_delivery',
@@ -427,7 +526,9 @@ let OrderV1Controller = class OrderV1Controller {
                 prescription_order: 1,
                 order_attachment: JSON.stringify(savedAttachments),
                 order_note: body.order_note || null,
-                delivery_address: typeof body.delivery_address === 'string' ? body.delivery_address : JSON.stringify(body.delivery_address || {}),
+                delivery_address: typeof body.delivery_address === 'string'
+                    ? body.delivery_address
+                    : JSON.stringify(body.delivery_address || {}),
                 is_guest: authUser ? 0 : 1,
                 otp: String(Math.floor(1000 + Math.random() * 9000)),
                 pending: now,
@@ -443,7 +544,9 @@ let OrderV1Controller = class OrderV1Controller {
     async cancelOrder(req, body, res) {
         const authUser = await (0, api_v1_helpers_1.extractOptionalUserId)(req, this.tokenService);
         if (!body?.reason || !body?.order_id || (!authUser && !body?.guest_id)) {
-            return res.status(403).json((0, api_v1_helpers_1.apiError)('validation', 'order_id and reason are required.'));
+            return res
+                .status(403)
+                .json((0, api_v1_helpers_1.apiError)('validation', 'order_id and reason are required.'));
         }
         const uid = authUser ?? BigInt(body.guest_id);
         const order = await this.prisma.orders.findFirst({
@@ -457,9 +560,13 @@ let OrderV1Controller = class OrderV1Controller {
         if (!order)
             return res.status(403).json((0, api_v1_helpers_1.apiError)('order', 'Not found'));
         if (!['pending', 'failed', 'canceled'].includes(order.order_status || '')) {
-            return res.status(403).json((0, api_v1_helpers_1.apiError)('order', 'You can not cancel after confirm'));
+            return res
+                .status(403)
+                .json((0, api_v1_helpers_1.apiError)('order', 'You can not cancel after confirm'));
         }
-        const details = await this.prisma.order_details.findMany({ where: { order_id: order.id } });
+        const details = await this.prisma.order_details.findMany({
+            where: { order_id: order.id },
+        });
         for (const d of details) {
             if (d.item_id) {
                 await this.prisma.items.updateMany({
@@ -482,12 +589,18 @@ let OrderV1Controller = class OrderV1Controller {
         return res.status(200).json({ message: 'Order canceled successfully' });
     }
     async refundRequest(req, body, files, res) {
-        const activeSetting = await this.prisma.business_settings.findFirst({ where: { key: 'refund_active_status' } });
+        const activeSetting = await this.prisma.business_settings.findFirst({
+            where: { key: 'refund_active_status' },
+        });
         if (activeSetting && activeSetting.value === '0') {
-            return res.status(403).json((0, api_v1_helpers_1.apiError)('order', 'You can not request for a refund'));
+            return res
+                .status(403)
+                .json((0, api_v1_helpers_1.apiError)('order', 'You can not request for a refund'));
         }
         if (!body?.customer_reason || !body?.order_id) {
-            return res.status(403).json((0, api_v1_helpers_1.apiError)('validation', 'order_id and customer_reason are required.'));
+            return res
+                .status(403)
+                .json((0, api_v1_helpers_1.apiError)('validation', 'order_id and customer_reason are required.'));
         }
         const authUser = await (0, api_v1_helpers_1.extractOptionalUserId)(req, this.tokenService);
         const order = await this.prisma.orders.findFirst({
@@ -512,7 +625,9 @@ let OrderV1Controller = class OrderV1Controller {
                 savedImgs.push({ img: name, storage: 'public' });
             }
         }
-        const refundAmount = Math.max(0, Number(order.order_amount || 0) - Number(order.delivery_charge || 0) - Number(order.dm_tips || 0));
+        const refundAmount = Math.max(0, Number(order.order_amount || 0) -
+            Number(order.delivery_charge || 0) -
+            Number(order.dm_tips || 0));
         const now = new Date();
         await this.prisma.$transaction([
             this.prisma.refunds.create({
@@ -532,19 +647,29 @@ let OrderV1Controller = class OrderV1Controller {
             }),
             this.prisma.orders.update({
                 where: { id: order.id },
-                data: { order_status: 'refund_requested', refund_requested: now, updated_at: now },
+                data: {
+                    order_status: 'refund_requested',
+                    refund_requested: now,
+                    updated_at: now,
+                },
             }),
         ]);
-        return res.status(200).json({ message: 'Refund request placed successfully' });
+        return res
+            .status(200)
+            .json({ message: 'Refund request placed successfully' });
     }
     async refundReasons() {
-        const refund_reasons = await this.prisma.refund_reasons.findMany({ where: { status: 1 } });
+        const refund_reasons = await this.prisma.refund_reasons.findMany({
+            where: { status: 1 },
+        });
         return { refund_reasons };
     }
     async trackOrder(req, orderId, contactNumber, res) {
         const authUser = await (0, api_v1_helpers_1.extractOptionalUserId)(req, this.tokenService);
         if (!orderId || (!authUser && !contactNumber)) {
-            return res.status(403).json((0, api_v1_helpers_1.apiError)('validation', 'order_id (and contact_number for guests) is required.'));
+            return res
+                .status(403)
+                .json((0, api_v1_helpers_1.apiError)('validation', 'order_id (and contact_number for guests) is required.'));
         }
         const order = await this.prisma.orders.findFirst({
             where: {
@@ -558,13 +683,17 @@ let OrderV1Controller = class OrderV1Controller {
         if (!authUser && contactNumber) {
             const addr = (0, api_v1_helpers_1.parseJson)(order.delivery_address, {});
             const normIn = contactNumber.replace(/\D/g, '').slice(-10);
-            const normAddr = String(addr?.contact_person_number || '').replace(/\D/g, '').slice(-10);
+            const normAddr = String(addr?.contact_person_number || '')
+                .replace(/\D/g, '')
+                .slice(-10);
             if (normIn && normAddr && normIn !== normAddr) {
                 return res.status(404).json((0, api_v1_helpers_1.apiError)('order', 'Not found'));
             }
         }
         const [enriched] = await this.enrichOrders([order]);
-        const offline = await this.prisma.offline_payments.findFirst({ where: { order_id: order.id } });
+        const offline = await this.prisma.offline_payments.findFirst({
+            where: { order_id: order.id },
+        });
         const dtParts = String(enriched.store?.delivery_time || '30-40').split('-');
         return res.status(200).json({
             ...enriched,
@@ -573,7 +702,10 @@ let OrderV1Controller = class OrderV1Controller {
             offline_payment: offline
                 ? {
                     input: (0, api_v1_helpers_1.parseJson)(offline.payment_info, {}),
-                    data: { status: offline.status, customer_note: offline.customer_note },
+                    data: {
+                        status: offline.status,
+                        customer_note: offline.customer_note,
+                    },
                     method_fields: (0, api_v1_helpers_1.parseJson)(offline.method_fields, []),
                 }
                 : null,
@@ -582,11 +714,17 @@ let OrderV1Controller = class OrderV1Controller {
     async updatePaymentMethod(req, body, res) {
         const authUser = await (0, api_v1_helpers_1.extractOptionalUserId)(req, this.tokenService);
         if (!body?.order_id || (!authUser && !body?.guest_id)) {
-            return res.status(403).json((0, api_v1_helpers_1.apiError)('validation', 'order_id is required.'));
+            return res
+                .status(403)
+                .json((0, api_v1_helpers_1.apiError)('validation', 'order_id is required.'));
         }
         const uid = authUser ?? BigInt(body.guest_id);
         const order = await this.prisma.orders.findFirst({
-            where: { id: BigInt(body.order_id), user_id: uid, order_type: { not: 'pos' } },
+            where: {
+                id: BigInt(body.order_id),
+                user_id: uid,
+                order_type: { not: 'pos' },
+            },
         });
         if (!order)
             return res.status(404).json((0, api_v1_helpers_1.apiError)('order', 'Not found'));
@@ -594,7 +732,12 @@ let OrderV1Controller = class OrderV1Controller {
         if (order.payment_method !== 'partial_payment') {
             await this.prisma.orders.update({
                 where: { id: order.id },
-                data: { payment_method: 'cash_on_delivery', order_status: 'pending', pending: now, updated_at: now },
+                data: {
+                    payment_method: 'cash_on_delivery',
+                    order_status: 'pending',
+                    pending: now,
+                    updated_at: now,
+                },
             });
         }
         else {
@@ -607,13 +750,19 @@ let OrderV1Controller = class OrderV1Controller {
                 data: { payment_method: 'cash_on_delivery', updated_at: now },
             });
         }
-        return res.status(200).json({ message: 'Payment method updated successfully' });
+        return res
+            .status(200)
+            .json({ message: 'Payment method updated successfully' });
     }
     async offlinePayment(body, res) {
         if (!body?.order_id || !body?.method_id) {
-            return res.status(403).json((0, api_v1_helpers_1.apiError)('validation', 'order_id and method_id are required.'));
+            return res
+                .status(403)
+                .json((0, api_v1_helpers_1.apiError)('validation', 'order_id and method_id are required.'));
         }
-        const order = await this.prisma.orders.findUnique({ where: { id: BigInt(body.order_id) } });
+        const order = await this.prisma.orders.findUnique({
+            where: { id: BigInt(body.order_id) },
+        });
         if (!order)
             return res.status(404).json((0, api_v1_helpers_1.apiError)('order', 'Order not found'));
         const method = await this.prisma.offline_payment_methods.findFirst({
@@ -630,7 +779,9 @@ let OrderV1Controller = class OrderV1Controller {
             }
         }
         const now = new Date();
-        const existing = await this.prisma.offline_payments.findFirst({ where: { order_id: order.id } });
+        const existing = await this.prisma.offline_payments.findFirst({
+            where: { order_id: order.id },
+        });
         if (existing) {
             await this.prisma.offline_payments.update({
                 where: { id: existing.id },
@@ -659,7 +810,9 @@ let OrderV1Controller = class OrderV1Controller {
     }
     async updateOfflinePaymentInfo(body, res) {
         if (!body?.order_id)
-            return res.status(403).json((0, api_v1_helpers_1.apiError)('order_id', 'The order id field is required.'));
+            return res
+                .status(403)
+                .json((0, api_v1_helpers_1.apiError)('order_id', 'The order id field is required.'));
         const existing = await this.prisma.offline_payments.findFirst({
             where: { order_id: BigInt(body.order_id) },
         });
@@ -668,7 +821,9 @@ let OrderV1Controller = class OrderV1Controller {
         const oldInfo = (0, api_v1_helpers_1.parseJson)(existing.payment_info, {});
         const methodId = oldInfo.method_id;
         const method = methodId
-            ? await this.prisma.offline_payment_methods.findUnique({ where: { id: BigInt(methodId) } })
+            ? await this.prisma.offline_payment_methods.findUnique({
+                where: { id: BigInt(methodId) },
+            })
             : null;
         const info = {
             method_id: methodId,
@@ -689,7 +844,9 @@ let OrderV1Controller = class OrderV1Controller {
                 updated_at: new Date(),
             },
         });
-        return res.status(200).json({ payment: 'Payment_Info_Updated_successfully' });
+        return res
+            .status(200)
+            .json({ payment: 'Payment_Info_Updated_successfully' });
     }
 };
 exports.OrderV1Controller = OrderV1Controller;

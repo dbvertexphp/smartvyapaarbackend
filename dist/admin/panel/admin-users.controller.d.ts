@@ -2,9 +2,18 @@ import { PrismaService } from '../../prisma/prisma.service';
 export declare class AdminUsersController {
     private readonly prisma;
     constructor(prisma: PrismaService);
-    cashbackList(search?: string): Promise<{
+    private getConfiguredLanguages;
+    private normalizeCashbackCustomerIds;
+    private parseCashbackCustomerIds;
+    private validateCashbackPayload;
+    private syncCashbackTranslations;
+    cashbackList(search?: string, page?: string, limit?: string): Promise<{
         total: number;
+        page: number;
+        limit: number;
+        languages: string[];
         data: {
+            customer_ids: string[];
             id: bigint;
             created_at: Date | null;
             updated_at: Date | null;
@@ -21,6 +30,36 @@ export declare class AdminUsersController {
             cashback_amount: number;
             is_rental: number;
         }[];
+    }>;
+    cashbackCustomers(): Promise<{
+        data: {
+            f_name: string | null;
+            l_name: string | null;
+            phone: string | null;
+            id: bigint;
+        }[];
+    }>;
+    cashbackDetail(id: string): Promise<{
+        languages: string[];
+        data: {
+            customer_ids: string[];
+            translations: Record<string, string>;
+            id: bigint;
+            created_at: Date | null;
+            updated_at: Date | null;
+            status: number;
+            title: string;
+            start_date: Date | null;
+            end_date: Date | null;
+            min_purchase: number;
+            max_discount: number;
+            customer_id: string | null;
+            cashback_type: string;
+            same_user_limit: number;
+            total_used: number;
+            cashback_amount: number;
+            is_rental: number;
+        };
     }>;
     createCashback(b: any): Promise<{
         message: string;
@@ -141,8 +180,11 @@ export declare class AdminUsersController {
     deleteVehicle(id: string): Promise<{
         message: string;
     }>;
-    newDeliveryMen(tab?: string, zoneId?: string, search?: string): Promise<{
+    private parseJsonStringArray;
+    newDeliveryMen(tab?: string, zoneId?: string, search?: string, page?: string, limit?: string): Promise<{
         total: number;
+        page: number;
+        limit: number;
         zones: {
             id: bigint;
             name: string;
@@ -150,6 +192,7 @@ export declare class AdminUsersController {
         data: {
             zone_name: string;
             job_type: string;
+            identity_images: string[];
             email: string | null;
             password: string;
             f_name: string | null;
@@ -217,62 +260,7 @@ export declare class AdminUsersController {
             vehicle_id: bigint | null;
         };
     }>;
-    previewDeliveryMan(id: string): Promise<{
-        data: {
-            zone_name: string;
-            avg_rating: number;
-            orders: {
-                order_amount: number;
-                id: bigint;
-                created_at: Date | null;
-                payment_status: string;
-                order_status: string;
-            }[];
-            reviews: {
-                id: bigint;
-                created_at: Date | null;
-                updated_at: Date | null;
-                status: number | null;
-                user_id: bigint;
-                rating: number;
-                comment: string | null;
-                delivery_man_id: bigint;
-                order_id: bigint;
-                attachment: string | null;
-            }[];
-            email: string | null;
-            password: string;
-            f_name: string | null;
-            l_name: string | null;
-            phone: string;
-            id: bigint;
-            image: string | null;
-            created_at: Date | null;
-            updated_at: Date | null;
-            zone_id: bigint | null;
-            type: string;
-            status: number;
-            otp: string | null;
-            fcm_token: string | null;
-            order_count: number;
-            store_id: bigint | null;
-            active: number;
-            aadhaar_number: string | null;
-            aadhaar_image: string | null;
-            pan_number: string | null;
-            pan_image: string | null;
-            auth_token: string | null;
-            identity_number: string | null;
-            identity_type: string | null;
-            identity_image: string | null;
-            earning: number;
-            current_orders: number;
-            application_status: string;
-            assigned_order_count: number;
-            vehicle_id: bigint | null;
-        };
-    }>;
-    updateDeliveryMan(id: string, b: any): Promise<{
+    updateDmStatus(id: string, status: number): Promise<{
         message: string;
         data: {
             email: string | null;
@@ -307,17 +295,490 @@ export declare class AdminUsersController {
             vehicle_id: bigint | null;
         };
     }>;
-    viewCustomer(id: string): Promise<{
+    updateDmEarning(id: string, earning: number): Promise<{
+        message: string;
+        data: {
+            email: string | null;
+            password: string;
+            f_name: string | null;
+            l_name: string | null;
+            phone: string;
+            id: bigint;
+            image: string | null;
+            created_at: Date | null;
+            updated_at: Date | null;
+            zone_id: bigint | null;
+            type: string;
+            status: number;
+            otp: string | null;
+            fcm_token: string | null;
+            order_count: number;
+            store_id: bigint | null;
+            active: number;
+            aadhaar_number: string | null;
+            aadhaar_image: string | null;
+            pan_number: string | null;
+            pan_image: string | null;
+            auth_token: string | null;
+            identity_number: string | null;
+            identity_type: string | null;
+            identity_image: string | null;
+            earning: number;
+            current_orders: number;
+            application_status: string;
+            assigned_order_count: number;
+            vehicle_id: bigint | null;
+        };
+    }>;
+    editDeliveryManDetail(id: string): Promise<{
+        data: {
+            identity_images: string[];
+            email: string | null;
+            password: string;
+            f_name: string | null;
+            l_name: string | null;
+            phone: string;
+            id: bigint;
+            image: string | null;
+            created_at: Date | null;
+            updated_at: Date | null;
+            zone_id: bigint | null;
+            type: string;
+            status: number;
+            otp: string | null;
+            fcm_token: string | null;
+            order_count: number;
+            store_id: bigint | null;
+            active: number;
+            aadhaar_number: string | null;
+            aadhaar_image: string | null;
+            pan_number: string | null;
+            pan_image: string | null;
+            auth_token: string | null;
+            identity_number: string | null;
+            identity_type: string | null;
+            identity_image: string | null;
+            earning: number;
+            current_orders: number;
+            application_status: string;
+            assigned_order_count: number;
+            vehicle_id: bigint | null;
+        };
+        zones: {
+            id: bigint;
+            name: string;
+        }[];
+        vehicles: {
+            id: bigint;
+            type: string;
+        }[];
+    }>;
+    previewDeliveryMan(id: string, tab?: string, page?: string, limit?: string, date?: string, search?: string, conversationWith?: string, conversationId?: string): Promise<{
+        data: {
+            zone_name: string;
+            vehicle_type: string;
+            identity_images: string[];
+            avg_rating: number;
+            total_reviews: number;
+            rating_breakdown: Record<number, number>;
+            stats: {
+                total_delivered_orders: number;
+                collected_cash: number;
+                total_earning: number;
+                balance: number;
+                total_withdrawn: number;
+                pending_withdraw: number;
+            };
+            email: string | null;
+            password: string;
+            f_name: string | null;
+            l_name: string | null;
+            phone: string;
+            id: bigint;
+            image: string | null;
+            created_at: Date | null;
+            updated_at: Date | null;
+            zone_id: bigint | null;
+            type: string;
+            status: number;
+            otp: string | null;
+            fcm_token: string | null;
+            order_count: number;
+            store_id: bigint | null;
+            active: number;
+            aadhaar_number: string | null;
+            aadhaar_image: string | null;
+            pan_number: string | null;
+            pan_image: string | null;
+            auth_token: string | null;
+            identity_number: string | null;
+            identity_type: string | null;
+            identity_image: string | null;
+            earning: number;
+            current_orders: number;
+            application_status: string;
+            assigned_order_count: number;
+            vehicle_id: bigint | null;
+        };
+        tab: string;
+        total: number;
+        page: number;
+        limit: number;
+        transactions: {
+            id: bigint;
+            order_id: bigint;
+            original_delivery_charge: number;
+            dm_tips: number;
+            created_at: Date | null;
+        }[];
+        order_stats?: undefined;
+        orders?: undefined;
+        conversations?: undefined;
+        messages?: undefined;
+        disbursements?: undefined;
+        reviews?: undefined;
+    } | {
+        data: {
+            zone_name: string;
+            vehicle_type: string;
+            identity_images: string[];
+            avg_rating: number;
+            total_reviews: number;
+            rating_breakdown: Record<number, number>;
+            stats: {
+                total_delivered_orders: number;
+                collected_cash: number;
+                total_earning: number;
+                balance: number;
+                total_withdrawn: number;
+                pending_withdraw: number;
+            };
+            email: string | null;
+            password: string;
+            f_name: string | null;
+            l_name: string | null;
+            phone: string;
+            id: bigint;
+            image: string | null;
+            created_at: Date | null;
+            updated_at: Date | null;
+            zone_id: bigint | null;
+            type: string;
+            status: number;
+            otp: string | null;
+            fcm_token: string | null;
+            order_count: number;
+            store_id: bigint | null;
+            active: number;
+            aadhaar_number: string | null;
+            aadhaar_image: string | null;
+            pan_number: string | null;
+            pan_image: string | null;
+            auth_token: string | null;
+            identity_number: string | null;
+            identity_type: string | null;
+            identity_image: string | null;
+            earning: number;
+            current_orders: number;
+            application_status: string;
+            assigned_order_count: number;
+            vehicle_id: bigint | null;
+        };
+        tab: string;
+        total: number;
+        page: number;
+        limit: number;
+        order_stats: {
+            total_order: number;
+            ongoing_order_amount: number;
+            completed_order_amount: number;
+            cancel_order_count: number;
+        };
+        orders: {
+            id: bigint;
+            user_id: bigint | null;
+            is_guest: number;
+            customer_name: string | null;
+            customer_phone: string;
+            total_items: number;
+            order_amount: number;
+            order_status: string;
+            created_at: Date | null;
+        }[];
+        transactions?: undefined;
+        conversations?: undefined;
+        messages?: undefined;
+        disbursements?: undefined;
+        reviews?: undefined;
+    } | {
+        data: {
+            zone_name: string;
+            vehicle_type: string;
+            identity_images: string[];
+            avg_rating: number;
+            total_reviews: number;
+            rating_breakdown: Record<number, number>;
+            stats: {
+                total_delivered_orders: number;
+                collected_cash: number;
+                total_earning: number;
+                balance: number;
+                total_withdrawn: number;
+                pending_withdraw: number;
+            };
+            email: string | null;
+            password: string;
+            f_name: string | null;
+            l_name: string | null;
+            phone: string;
+            id: bigint;
+            image: string | null;
+            created_at: Date | null;
+            updated_at: Date | null;
+            zone_id: bigint | null;
+            type: string;
+            status: number;
+            otp: string | null;
+            fcm_token: string | null;
+            order_count: number;
+            store_id: bigint | null;
+            active: number;
+            aadhaar_number: string | null;
+            aadhaar_image: string | null;
+            pan_number: string | null;
+            pan_image: string | null;
+            auth_token: string | null;
+            identity_number: string | null;
+            identity_type: string | null;
+            identity_image: string | null;
+            earning: number;
+            current_orders: number;
+            application_status: string;
+            assigned_order_count: number;
+            vehicle_id: bigint | null;
+        };
+        tab: string;
+        conversations: {
+            id: bigint;
+            other_id: bigint;
+            name: string;
+            phone: string;
+            image: string | null;
+            last_message_time: Date | null;
+            unread_message_count: number;
+        }[];
+        messages: any[];
+        total?: undefined;
+        page?: undefined;
+        limit?: undefined;
+        transactions?: undefined;
+        order_stats?: undefined;
+        orders?: undefined;
+        disbursements?: undefined;
+        reviews?: undefined;
+    } | {
+        data: {
+            zone_name: string;
+            vehicle_type: string;
+            identity_images: string[];
+            avg_rating: number;
+            total_reviews: number;
+            rating_breakdown: Record<number, number>;
+            stats: {
+                total_delivered_orders: number;
+                collected_cash: number;
+                total_earning: number;
+                balance: number;
+                total_withdrawn: number;
+                pending_withdraw: number;
+            };
+            email: string | null;
+            password: string;
+            f_name: string | null;
+            l_name: string | null;
+            phone: string;
+            id: bigint;
+            image: string | null;
+            created_at: Date | null;
+            updated_at: Date | null;
+            zone_id: bigint | null;
+            type: string;
+            status: number;
+            otp: string | null;
+            fcm_token: string | null;
+            order_count: number;
+            store_id: bigint | null;
+            active: number;
+            aadhaar_number: string | null;
+            aadhaar_image: string | null;
+            pan_number: string | null;
+            pan_image: string | null;
+            auth_token: string | null;
+            identity_number: string | null;
+            identity_type: string | null;
+            identity_image: string | null;
+            earning: number;
+            current_orders: number;
+            application_status: string;
+            assigned_order_count: number;
+            vehicle_id: bigint | null;
+        };
+        tab: string;
+        total: number;
+        page: number;
+        limit: number;
+        disbursements: {
+            id: bigint;
+            disbursement_id: bigint;
+            disbursement_amount: number;
+            status: string;
+            method_name: string;
+            method_fields: Record<string, any>;
+            created_at: Date | null;
+        }[];
+        transactions?: undefined;
+        order_stats?: undefined;
+        orders?: undefined;
+        conversations?: undefined;
+        messages?: undefined;
+        reviews?: undefined;
+    } | {
+        data: {
+            zone_name: string;
+            vehicle_type: string;
+            identity_images: string[];
+            avg_rating: number;
+            total_reviews: number;
+            rating_breakdown: Record<number, number>;
+            stats: {
+                total_delivered_orders: number;
+                collected_cash: number;
+                total_earning: number;
+                balance: number;
+                total_withdrawn: number;
+                pending_withdraw: number;
+            };
+            email: string | null;
+            password: string;
+            f_name: string | null;
+            l_name: string | null;
+            phone: string;
+            id: bigint;
+            image: string | null;
+            created_at: Date | null;
+            updated_at: Date | null;
+            zone_id: bigint | null;
+            type: string;
+            status: number;
+            otp: string | null;
+            fcm_token: string | null;
+            order_count: number;
+            store_id: bigint | null;
+            active: number;
+            aadhaar_number: string | null;
+            aadhaar_image: string | null;
+            pan_number: string | null;
+            pan_image: string | null;
+            auth_token: string | null;
+            identity_number: string | null;
+            identity_type: string | null;
+            identity_image: string | null;
+            earning: number;
+            current_orders: number;
+            application_status: string;
+            assigned_order_count: number;
+            vehicle_id: bigint | null;
+        };
+        tab: string;
+        total: number;
+        page: number;
+        limit: number;
+        reviews: {
+            customer_name: string | null;
+            id: bigint;
+            created_at: Date | null;
+            updated_at: Date | null;
+            status: number | null;
+            user_id: bigint;
+            rating: number;
+            comment: string | null;
+            delivery_man_id: bigint;
+            order_id: bigint;
+            attachment: string | null;
+        }[];
+        transactions?: undefined;
+        order_stats?: undefined;
+        orders?: undefined;
+        conversations?: undefined;
+        messages?: undefined;
+        disbursements?: undefined;
+    }>;
+    updateDeliveryMan(id: string, b: any, files?: {
+        image?: Express.Multer.File[];
+        identity_image?: Express.Multer.File[];
+    }): Promise<{
+        message: string;
+        data: {
+            email: string | null;
+            password: string;
+            f_name: string | null;
+            l_name: string | null;
+            phone: string;
+            id: bigint;
+            image: string | null;
+            created_at: Date | null;
+            updated_at: Date | null;
+            zone_id: bigint | null;
+            type: string;
+            status: number;
+            otp: string | null;
+            fcm_token: string | null;
+            order_count: number;
+            store_id: bigint | null;
+            active: number;
+            aadhaar_number: string | null;
+            aadhaar_image: string | null;
+            pan_number: string | null;
+            pan_image: string | null;
+            auth_token: string | null;
+            identity_number: string | null;
+            identity_type: string | null;
+            identity_image: string | null;
+            earning: number;
+            current_orders: number;
+            application_status: string;
+            assigned_order_count: number;
+            vehicle_id: bigint | null;
+        };
+    }>;
+    viewCustomer(id: string, search?: string, page?: string, limit?: string): Promise<{
+        total: number;
+        page: number;
+        limit: number;
         data: {
             wallet_balance: number;
             loyalty_point: number;
+            total_orders: number;
             total_spent: number;
+            addresses: {
+                id: bigint;
+                address_type: string;
+                address: string | null;
+                latitude: string | null;
+                longitude: string | null;
+                pincode: number;
+            }[];
             orders: {
+                store_name: string | null;
+                details_count: number;
                 order_amount: number;
                 id: bigint;
                 created_at: Date | null;
+                module_id: bigint;
+                store_id: bigint | null;
                 payment_status: string;
                 order_status: string;
+                order_type: string;
             }[];
             email: string | null;
             f_name: string | null;
@@ -330,8 +791,10 @@ export declare class AdminUsersController {
             order_count: number;
         };
     }>;
-    deliveryManList(type?: string, jobType?: string, zoneId?: string, search?: string): Promise<{
+    deliveryManList(filter?: string, type?: string, jobType?: string, zoneId?: string, search?: string, page?: string, limit?: string): Promise<{
         total: number;
+        page: number;
+        limit: number;
         zones: {
             id: bigint;
             name: string;
@@ -339,6 +802,7 @@ export declare class AdminUsersController {
         data: {
             zone_name: string;
             avg_rating: number;
+            total_completed_orders: number;
             email: string | null;
             password: string;
             f_name: string | null;
@@ -412,16 +876,24 @@ export declare class AdminUsersController {
     deleteDeliveryMan(id: string): Promise<{
         message: string;
     }>;
-    dmReviews(dmId?: string, sort?: string, search?: string): Promise<{
+    dmReviews(deliverymanId?: string, dmId?: string, orderBy?: string, sort?: string, search?: string, page?: string, limit?: string): Promise<{
         total: number;
+        page: number;
+        limit: number;
         delivery_men: {
+            email: string | null;
             f_name: string | null;
             l_name: string | null;
+            phone: string;
             id: bigint;
+            image: string | null;
         }[];
         data: {
             dm_name: string;
-            customer_name: string;
+            dm_phone: string;
+            dm_email: string;
+            dm_image: string | null;
+            customer_name: string | null;
             id: bigint;
             created_at: Date | null;
             updated_at: Date | null;
@@ -434,8 +906,11 @@ export declare class AdminUsersController {
             attachment: string | null;
         }[];
     }>;
-    customersList(search?: string, status?: string, sortBy?: string, limitStr?: string): Promise<{
+    private buildDurationRange;
+    customersList(search?: string, status?: string, filter?: string, sortBy?: string, orderWise?: string, orderFrom?: string, orderTo?: string, joinFrom?: string, joinTo?: string, showLimit?: string, page?: string, limitStr?: string): Promise<{
         total: number;
+        page: number;
+        limit: number;
         data: {
             pincodes: number[];
             total_orders: number;
@@ -505,8 +980,10 @@ export declare class AdminUsersController {
             login_date: string | null;
         };
     }>;
-    walletReport(type?: string, customerId?: string, search?: string): Promise<{
+    walletReport(type?: string, customerId?: string, duration?: string, from?: string, to?: string, search?: string, page?: string, limit?: string): Promise<{
         total: number;
+        page: number;
+        limit: number;
         summary: {
             debit: number;
             credit: number;
@@ -606,8 +1083,10 @@ export declare class AdminUsersController {
     deleteWalletBonus(id: string): Promise<{
         message: string;
     }>;
-    loyaltyReport(type?: string, customerId?: string): Promise<{
+    loyaltyReport(type?: string, customerId?: string, duration?: string, from?: string, to?: string, page?: string, limit?: string): Promise<{
         total: number;
+        page: number;
+        limit: number;
         summary: {
             points_earned: number;
             points_converted: number;
@@ -616,6 +1095,7 @@ export declare class AdminUsersController {
         customers: {
             f_name: string | null;
             l_name: string | null;
+            phone: string | null;
             id: bigint;
         }[];
         data: {
@@ -632,8 +1112,10 @@ export declare class AdminUsersController {
             reference: string | null;
         }[];
     }>;
-    subscribedList(search?: string, sortBy?: string, limitStr?: string): Promise<{
+    subscribedList(search?: string, sortBy?: string, joinFrom?: string, joinTo?: string, showLimit?: string, page?: string, limitStr?: string): Promise<{
         total: number;
+        page: number;
+        limit: number;
         data: {
             email: string;
             id: bigint;

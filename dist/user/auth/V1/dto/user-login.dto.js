@@ -16,9 +16,16 @@ const normalizePhone = ({ value }) => {
     if (typeof value !== 'string')
         return value;
     const phone = value.trim();
+    if (!phone)
+        return undefined;
     return /^\d{10}$/.test(phone) ? `+91${phone}` : phone;
 };
-const normalizeEmail = ({ value }) => typeof value === 'string' ? value.trim().toLowerCase() : value;
+const normalizeEmail = ({ value }) => {
+    if (typeof value !== 'string')
+        return value;
+    const email = value.trim().toLowerCase();
+    return email || undefined;
+};
 class UserLoginDto {
     phone;
     login_type;
@@ -34,7 +41,8 @@ class UserLoginDto {
 exports.UserLoginDto = UserLoginDto;
 __decorate([
     (0, class_transformer_1.Transform)(normalizePhone),
-    (0, class_validator_1.ValidateIf)((dto) => dto.login_type?.trim().toLowerCase() === 'otp' || dto.phone !== undefined),
+    (0, class_validator_1.ValidateIf)((dto) => dto.login_type?.trim().toLowerCase() === 'otp' ||
+        (typeof dto.phone === 'string' && dto.phone.trim().length > 0)),
     (0, class_validator_1.IsString)(),
     (0, class_validator_1.IsNotEmpty)(),
     (0, class_validator_1.Matches)(/^\+?[1-9]\d{7,14}$/, {
@@ -46,7 +54,7 @@ __decorate([
     (0, class_transformer_1.Transform)(({ value }) => typeof value === 'string' ? value.trim().toLowerCase() : value),
     (0, class_validator_1.IsString)(),
     (0, class_validator_1.IsNotEmpty)(),
-    (0, class_validator_1.IsIn)(['otp', 'password', 'manual']),
+    (0, class_validator_1.IsIn)(['otp', 'password', 'manual', 'social']),
     __metadata("design:type", String)
 ], UserLoginDto.prototype, "login_type", void 0);
 __decorate([
@@ -71,7 +79,7 @@ __decorate([
 ], UserLoginDto.prototype, "verified", void 0);
 __decorate([
     (0, class_transformer_1.Transform)(normalizeEmail),
-    (0, class_validator_1.ValidateIf)((dto) => dto.email !== undefined),
+    (0, class_validator_1.ValidateIf)((dto) => typeof dto.email === 'string' && dto.email.trim().length > 0),
     (0, class_validator_1.IsEmail)(),
     __metadata("design:type", String)
 ], UserLoginDto.prototype, "email", void 0);
@@ -89,7 +97,8 @@ __decorate([
 ], UserLoginDto.prototype, "guest_id", void 0);
 __decorate([
     (0, class_validator_1.ValidateIf)((dto) => dto.login_type?.trim().toLowerCase() === 'otp' &&
-        dto.otp !== undefined),
+        typeof dto.otp === 'string' &&
+        dto.otp.trim().length > 0),
     (0, class_validator_1.IsString)(),
     (0, class_validator_1.IsNotEmpty)(),
     (0, class_validator_1.Matches)(/^\d{6}$/, {

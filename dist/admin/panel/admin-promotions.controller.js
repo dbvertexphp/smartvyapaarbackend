@@ -1117,58 +1117,641 @@ let AdminPromotionsController = class AdminPromotionsController {
         await this.prisma.notifications.delete({ where: { id: BigInt(id) } });
         return { message: 'Notification deleted' };
     }
-    async listAdvertisements(status, moduleId) {
-        const where = {};
-        if (status && status !== 'all')
-            where.status = status;
+    computeAdActive(startDate, endDate) {
+        const todayStr = new Date().toISOString().slice(0, 10);
+        const startStr = new Date(startDate).toISOString().slice(0, 10);
+        const endStr = new Date(endDate).toISOString().slice(0, 10);
+        if (todayStr >= startStr && todayStr <= endStr)
+            return 1;
+        if (todayStr < startStr && todayStr <= endStr)
+            return 2;
+        return 0;
+    }
+    async getAdLanguages() {
+        const langRow = await this.prisma.business_settings.findFirst({ where: { key: 'language' } });
+        try {
+            const parsed = JSON.parse(langRow?.value || '["en"]');
+            if (Array.isArray(parsed) && parsed.length)
+                return parsed;
+        }
+        catch { }
+        return ['en'];
+    }
+    parseJsonRecord(raw) {
+        if (!raw)
+            return {};
+        if (typeof raw === 'string') {
+            try {
+                const parsed = JSON.parse(raw);
+                return parsed && typeof parsed === 'object' ? parsed : {};
+            }
+            catch {
+                return {};
+            }
+        }
+        return typeof raw === 'object' ? raw : {};
+    }
+    async saveAdFile(file) {
+        if (!file)
+            return null;
+        const ext = (0, path_1.extname)(file.originalname) || '.png';
+        const fileName = `${Date.now()}-${Math.round(Math.random() * 1e6)}${ext}`;
+        const dir = (0, path_1.join)(process.cwd(), 'uploads', 'advertisement');
+        await (0, promises_1.mkdir)(dir, { recursive: true });
+        await (0, promises_1.writeFile)((0, path_1.join)(dir, fileName), file.buffer);
+        return fileName;
+    }
+    async syncAdTranslations(adId, key, transMap, now) {
+        for (const [locale, val] of Object.entries(transMap)) {
+            if (locale === 'default')
+                continue;
+            const text = String(val ?? '').trim();
+            const existing = await this.prisma.translations.findFirst({
+                where: {
+                    translationable_type: 'App\\Models\\Advertisement',
+                    translationable_id: adId,
+                    locale,
+                    key,
+                },
+            });
+            if (existing) {
+                if (text) {
+                    await this.prisma.translations.update({ where: { id: existing.id }, data: { value: text, updated_at: now } });
+                }
+                else {
+                    await this.prisma.translations.delete({ where: { id: existing.id } });
+                }
+            }
+            else if (text) {
+                await this.prisma.translations.create({
+                    data: {
+                        translationable_type: 'App\\Models\\Advertisement',
+                        translationable_id: adId,
+                        locale,
+                        key,
+                        value: text,
+                        created_at: now,
+                        updated_at: now,
+                    },
+                });
+            }
+        }
+    }
+    async normalizeAdPriorities(moduleId) {
+        const where = { priority: { not: null } };
+        if (moduleId)
+            where.module_id = moduleId;
+        const ads = await this.prisma.advertisements.findMany({
+            where,
+            orderBy: [{ priority: 'asc' }, { id: 'asc' }],
+            select: { id: true, priority: true },
+        });
+        let nextP = 1;
+        for (const a of ads) {
+            if (a.priority !== nextP) {
+                await this.prisma.advertisements.update({ where: { id: a.id }, data: { priority: nextP } });
+            }
+            nextP++;
+        }
+    }
+    async getAdvertisementMeta(moduleId) {
+        const modWhere = {};
         if (moduleId && moduleId !== 'all' && /^\d+$/.test(moduleId))
-            where.module_id = BigInt(moduleId);
-        const data = await this.prisma.advertisements.findMany({ where, orderBy: { id: 'desc' }, take: 100 });
-        const storeIds = [...new Set(data.map((a) => a.store_id))];
+            modWhere.module_id = BigInt(moduleId);
+        const [priorityCount, languages] = await Promise.all([
+            this.prisma.advertisements.count({ where: { ...modWhere, priority: { not: null } } }),
+            this.getAdLanguages(),
+        ]);
+        return { total_adds: priorityCount + 1, languages };
+    }
+    async listAdvertisements(mode = 'list', adsType, requestType, status, search, moduleId, page = '1', limit = '25') {
+        const p = Math.max(1, Number(page) || 1);
+        const l = Math.min(100, Math.max(1, Number(limit) || 25));
+        const modWhere = {};
+        if (moduleId && moduleId !== 'all' && /^\d+$/.test(moduleId)) {
+            modWhere.module_id = BigInt(moduleId);
+        }
+        const today = new Date();
+        const todayDateOnly = new Date(today.toISOString().slice(0, 10));
+        const where = { ...modWhere };
+        if (mode === 'requests') {
+            const reqKind = requestType || status || 'new';
+            if (reqKind === 'update-requests') {
+                where.is_updated = 1;
+                where.status = 'pending';
+            }
+            else if (reqKind === 'denied-requests' || reqKind === 'denied') {
+                where.status = 'denied';
+            }
+            else {
+                where.is_updated = 0;
+                where.status = 'pending';
+            }
+        }
+        else {
+            where.is_updated = 0;
+            where.status = { notIn: ['pending', 'denied'] };
+            const filterType = adsType || (status && status !== 'all' ? status : undefined);
+            if (filterType === 'running') {
+                where.status = 'approved';
+                where.start_date = { lte: todayDateOnly };
+                where.end_date = { gte: todayDateOnly };
+            }
+            else if (filterType === 'approved') {
+                where.status = 'approved';
+                where.start_date = { gt: todayDateOnly };
+                where.end_date = { gte: todayDateOnly };
+            }
+            else if (filterType === 'expired') {
+                where.status = 'approved';
+                where.end_date = { lt: todayDateOnly };
+            }
+            else if (filterType === 'paused') {
+                where.status = 'paused';
+            }
+        }
+        if (search?.trim()) {
+            const q = search.trim();
+            const matchedStores = await this.prisma.stores.findMany({
+                where: { name: { contains: q, mode: 'insensitive' } },
+                select: { id: true },
+            });
+            const storeIds = matchedStores.map((s) => s.id);
+            const orConds = [];
+            if (/^\d+$/.test(q))
+                orConds.push({ id: BigInt(q) });
+            if (storeIds.length)
+                orConds.push({ store_id: { in: storeIds } });
+            orConds.push({ title: { contains: q, mode: 'insensitive' } });
+            where.OR = orConds;
+        }
+        const [total, rawRows, priorityCount, adsCount, requestTotalCount, languages] = await Promise.all([
+            this.prisma.advertisements.count({ where }),
+            this.prisma.advertisements.findMany({
+                where,
+                orderBy: mode === 'requests'
+                    ? [{ id: 'desc' }]
+                    : [{ priority: { sort: 'asc', nulls: 'last' } }, { id: 'desc' }],
+                skip: (p - 1) * l,
+                take: l,
+            }),
+            this.prisma.advertisements.count({ where: { ...modWhere, priority: { not: null } } }),
+            this.prisma.advertisements.count({ where: modWhere }),
+            this.prisma.advertisements.count({ where: { ...modWhere, status: { in: ['pending', 'denied'] } } }),
+            this.getAdLanguages(),
+        ]);
+        const storeIds = [...new Set(rawRows.map((a) => a.store_id))];
         const stores = storeIds.length
-            ? await this.prisma.stores.findMany({ where: { id: { in: storeIds } }, select: { id: true, name: true } })
+            ? await this.prisma.stores.findMany({
+                where: { id: { in: storeIds } },
+                select: { id: true, name: true, email: true, logo: true, phone: true, address: true, total_order: true },
+            })
             : [];
-        const storeMap = new Map(stores.map((s) => [String(s.id), s.name]));
+        const storeMap = new Map(stores.map((s) => [String(s.id), s]));
+        const data = rawRows.map((a) => {
+            const st = storeMap.get(String(a.store_id));
+            return {
+                ...a,
+                active: this.computeAdActive(a.start_date, a.end_date),
+                store_name: st?.name || `Store #${a.store_id}`,
+                store_email: st?.email || '',
+                store_logo: st?.logo || null,
+            };
+        });
         return {
-            total: data.length,
-            data: data.map((a) => ({ ...a, store_name: storeMap.get(String(a.store_id)) || `Store #${a.store_id}` })),
+            total,
+            page: p,
+            limit: l,
+            total_adds: priorityCount + 1,
+            ads_count: adsCount,
+            request_total_count: requestTotalCount,
+            languages,
+            data,
         };
     }
-    async createAdvertisement(body) {
+    async getAdvertisementDetails(id, moduleId, requestPageType) {
+        const adId = BigInt(id);
+        const ad = await this.prisma.advertisements.findUnique({ where: { id: adId } });
+        if (!ad)
+            throw new common_1.NotFoundException('Advertisement not found');
+        const navWhere = {};
+        if (moduleId && moduleId !== 'all' && /^\d+$/.test(moduleId)) {
+            navWhere.module_id = BigInt(moduleId);
+        }
+        else if (ad.module_id) {
+            navWhere.module_id = ad.module_id;
+        }
+        if (requestPageType === 'update-requests') {
+            navWhere.is_updated = 1;
+            navWhere.status = 'pending';
+        }
+        else if (requestPageType === 'denied-requests') {
+            navWhere.status = 'denied';
+        }
+        else if (requestPageType === 'pending-requests') {
+            navWhere.is_updated = 0;
+            navWhere.status = 'pending';
+        }
+        const [store, translations, languages, priorityCount, nextRow, prevRow] = await Promise.all([
+            this.prisma.stores.findUnique({
+                where: { id: ad.store_id },
+                select: { id: true, name: true, email: true, phone: true, address: true, logo: true, total_order: true, zone_id: true },
+            }),
+            this.prisma.translations.findMany({
+                where: {
+                    translationable_type: 'App\\Models\\Advertisement',
+                    translationable_id: ad.id,
+                },
+            }),
+            this.getAdLanguages(),
+            this.prisma.advertisements.count({
+                where: { ...(ad.module_id ? { module_id: ad.module_id } : {}), priority: { not: null } },
+            }),
+            this.prisma.advertisements.findFirst({
+                where: { ...navWhere, id: { gt: ad.id } },
+                orderBy: { id: 'asc' },
+                select: { id: true },
+            }),
+            this.prisma.advertisements.findFirst({
+                where: { ...navWhere, id: { lt: ad.id } },
+                orderBy: { id: 'desc' },
+                select: { id: true },
+            }),
+        ]);
+        let storeZoneName = '';
+        if (store?.zone_id) {
+            const z = await this.prisma.zones.findUnique({ where: { id: store.zone_id }, select: { name: true } });
+            storeZoneName = z?.name || '';
+        }
+        const titleTranslations = {};
+        const descTranslations = {};
+        for (const t of translations) {
+            if (!t.locale)
+                continue;
+            if (t.key === 'title')
+                titleTranslations[t.locale] = t.value || '';
+            if (t.key === 'description')
+                descTranslations[t.locale] = t.value || '';
+        }
+        return {
+            data: {
+                ...ad,
+                active: this.computeAdActive(ad.start_date, ad.end_date),
+                store: store
+                    ? {
+                        ...store,
+                        zone_name: storeZoneName,
+                        text: storeZoneName ? `${store.name} (${storeZoneName})` : store.name,
+                    }
+                    : null,
+                title_translations: titleTranslations,
+                description_translations: descTranslations,
+            },
+            total_adds: priorityCount + 1,
+            next_id: nextRow ? Number(nextRow.id) : null,
+            previous_id: prevRow ? Number(prevRow.id) : null,
+            languages,
+        };
+    }
+    async createAdvertisement(body, files) {
+        const title = String(body.title ?? '').trim();
+        if (!title)
+            throw new common_1.BadRequestException('Default title is required');
+        if (!body.store_id)
+            throw new common_1.BadRequestException('Please select a store');
+        if (!body.start_date || !body.end_date)
+            throw new common_1.BadRequestException('Validity dates are required');
+        const startDate = new Date(body.start_date);
+        const endDate = new Date(body.end_date);
+        if (endDate < startDate)
+            throw new common_1.BadRequestException('End date must be greater than or equal to start date');
+        const addType = body.advertisement_type || body.add_type || 'store_promotion';
+        const coverFile = files?.cover_image?.[0];
+        const profileFile = files?.profile_image?.[0];
+        const videoFile = files?.video_attachment?.[0];
+        if (addType === 'store_promotion' && !coverFile)
+            throw new common_1.BadRequestException('Your cover image is missing');
+        if (addType === 'store_promotion' && !profileFile)
+            throw new common_1.BadRequestException('Your profile image is missing');
+        if (addType === 'video_promotion' && !videoFile)
+            throw new common_1.BadRequestException('Your video attachment is missing');
+        const store = await this.prisma.stores.findUnique({
+            where: { id: BigInt(body.store_id) },
+            include: { modules: { select: { id: true, module_type: true } } },
+        });
+        if (!store)
+            throw new common_1.BadRequestException('Store not found');
+        const moduleId = store.module_id || BigInt(body.module_id || 2);
+        const moduleType = store.modules?.module_type || body.module_type || 'food';
+        const newPriority = body.priority !== undefined && body.priority !== null && body.priority !== '' && Number(body.priority) > 0
+            ? Number(body.priority)
+            : null;
+        if (newPriority !== null) {
+            await this.prisma.advertisements.updateMany({
+                where: { module_id: moduleId, priority: { gte: newPriority } },
+                data: { priority: { increment: 1 } },
+            });
+        }
+        const [coverName, profileName, videoName] = await Promise.all([
+            addType === 'store_promotion' ? this.saveAdFile(coverFile) : Promise.resolve(null),
+            addType === 'store_promotion' ? this.saveAdFile(profileFile) : Promise.resolve(null),
+            addType === 'video_promotion' ? this.saveAdFile(videoFile) : Promise.resolve(null),
+        ]);
         const now = new Date();
         const ad = await this.prisma.advertisements.create({
             data: {
-                store_id: BigInt(body.store_id || 1),
-                module_id: BigInt(body.module_id || 2),
-                module_type: body.module_type || 'food',
-                add_type: body.add_type || 'store_promotion',
-                title: body.title,
-                description: body.description || '',
-                start_date: body.start_date ? new Date(body.start_date) : now,
-                end_date: body.end_date ? new Date(body.end_date) : now,
-                priority: Number(body.priority || 1),
-                is_rating_active: body.is_rating_active ? 1 : 0,
-                is_review_active: body.is_review_active ? 1 : 0,
+                store_id: store.id,
+                module_id: moduleId,
+                module_type: moduleType,
+                add_type: addType,
+                title,
+                description: String(body.description ?? ''),
+                start_date: startDate,
+                end_date: endDate,
+                priority: newPriority,
+                is_rating_active: addType === 'store_promotion' && (body.is_rating_active === '1' || body.is_rating_active === 'true' || body.is_rating_active === true || body.is_rating_active === 1) ? 1 : 0,
+                is_review_active: addType === 'store_promotion' && (body.is_review_active === '1' || body.is_review_active === 'true' || body.is_review_active === true || body.is_review_active === 1) ? 1 : 0,
                 is_paid: 1,
+                is_updated: 0,
+                cover_image: coverName,
+                profile_image: profileName,
+                video_attachment: videoName,
                 created_by_id: BigInt(1),
                 created_by_type: 'App\\Models\\Admin',
-                status: body.status || 'approved',
+                status: 'approved',
                 created_at: now,
                 updated_at: now,
             },
         });
-        return { message: 'Advertisement created', advertisement: ad };
+        await Promise.all([
+            this.syncAdTranslations(ad.id, 'title', this.parseJsonRecord(body.title_translations), now),
+            this.syncAdTranslations(ad.id, 'description', this.parseJsonRecord(body.description_translations), now),
+        ]);
+        return { type: 'admin', message: 'Advertisement Added Successfully', advertisement: ad };
+    }
+    async updateAdvertisement(id, body, files) {
+        const existing = await this.prisma.advertisements.findUnique({ where: { id: BigInt(id) } });
+        if (!existing)
+            throw new common_1.NotFoundException('Advertisement not found');
+        const title = String(body.title ?? '').trim();
+        if (!title)
+            throw new common_1.BadRequestException('Default title is required');
+        if (!body.store_id)
+            throw new common_1.BadRequestException('Please select a store');
+        if (!body.start_date || !body.end_date)
+            throw new common_1.BadRequestException('Validity dates are required');
+        const startDate = new Date(body.start_date);
+        const endDate = new Date(body.end_date);
+        if (endDate < startDate)
+            throw new common_1.BadRequestException('End date must be greater than or equal to start date');
+        const addType = body.advertisement_type || body.add_type || existing.add_type;
+        const coverFile = files?.cover_image?.[0];
+        const profileFile = files?.profile_image?.[0];
+        const videoFile = files?.video_attachment?.[0];
+        if (existing.add_type !== addType) {
+            if (addType === 'video_promotion' && !videoFile && !existing.video_attachment) {
+                throw new common_1.BadRequestException('You must need to add a promotional video file');
+            }
+            if (addType === 'store_promotion' && ((!coverFile && !existing.cover_image) || (!profileFile && !existing.profile_image))) {
+                throw new common_1.BadRequestException('You must need to add cover & profile image');
+            }
+        }
+        const oldPriority = existing.priority;
+        const newPriority = body.priority !== undefined && body.priority !== null && body.priority !== '' && Number(body.priority) > 0
+            ? Number(body.priority)
+            : null;
+        const modWhere = existing.module_id ? { module_id: existing.module_id } : {};
+        if (oldPriority !== newPriority) {
+            if (oldPriority === null && newPriority !== null) {
+                await this.prisma.advertisements.updateMany({
+                    where: { ...modWhere, priority: { gte: newPriority } },
+                    data: { priority: { increment: 1 } },
+                });
+            }
+            else if (oldPriority !== null && newPriority !== null) {
+                if (newPriority < oldPriority) {
+                    await this.prisma.advertisements.updateMany({
+                        where: { ...modWhere, priority: { gte: newPriority, lte: oldPriority - 1 } },
+                        data: { priority: { increment: 1 } },
+                    });
+                }
+                else if (newPriority > oldPriority) {
+                    await this.prisma.advertisements.updateMany({
+                        where: { ...modWhere, priority: { gte: oldPriority + 1, lte: newPriority } },
+                        data: { priority: { decrement: 1 } },
+                    });
+                }
+            }
+        }
+        const [coverName, profileName, videoName] = await Promise.all([
+            coverFile && addType === 'store_promotion' ? this.saveAdFile(coverFile) : Promise.resolve(existing.cover_image),
+            profileFile && addType === 'store_promotion' ? this.saveAdFile(profileFile) : Promise.resolve(existing.profile_image),
+            videoFile && addType === 'video_promotion' ? this.saveAdFile(videoFile) : Promise.resolve(existing.video_attachment),
+        ]);
+        const now = new Date();
+        const ad = await this.prisma.advertisements.update({
+            where: { id: existing.id },
+            data: {
+                store_id: BigInt(body.store_id),
+                add_type: addType,
+                title,
+                description: String(body.description ?? ''),
+                start_date: startDate,
+                end_date: endDate,
+                priority: newPriority,
+                is_rating_active: addType === 'store_promotion' && (body.is_rating_active === '1' || body.is_rating_active === 'true' || body.is_rating_active === true || body.is_rating_active === 1) ? 1 : 0,
+                is_review_active: addType === 'store_promotion' && (body.is_review_active === '1' || body.is_review_active === 'true' || body.is_review_active === true || body.is_review_active === 1) ? 1 : 0,
+                is_updated: 0,
+                status: 'approved',
+                cover_image: coverName,
+                profile_image: profileName,
+                video_attachment: videoName,
+                updated_at: now,
+            },
+        });
+        await Promise.all([
+            this.syncAdTranslations(ad.id, 'title', this.parseJsonRecord(body.title_translations), now),
+            this.syncAdTranslations(ad.id, 'description', this.parseJsonRecord(body.description_translations), now),
+        ]);
+        return { message: 'Advertisement Updated Successfully', advertisement: ad };
+    }
+    async copyAdvertisement(id, body, files) {
+        const source = await this.prisma.advertisements.findUnique({ where: { id: BigInt(id) } });
+        if (!source)
+            throw new common_1.NotFoundException('Source advertisement not found');
+        const title = String(body.title ?? '').trim();
+        if (!title)
+            throw new common_1.BadRequestException('Default title is required');
+        if (!body.store_id)
+            throw new common_1.BadRequestException('Please select a store');
+        if (!body.start_date || !body.end_date)
+            throw new common_1.BadRequestException('Validity dates are required');
+        const startDate = new Date(body.start_date);
+        const endDate = new Date(body.end_date);
+        if (endDate < startDate)
+            throw new common_1.BadRequestException('End date must be greater than or equal to start date');
+        const addType = body.advertisement_type || body.add_type || source.add_type;
+        const store = await this.prisma.stores.findUnique({
+            where: { id: BigInt(body.store_id) },
+            include: { modules: { select: { id: true, module_type: true } } },
+        });
+        if (!store)
+            throw new common_1.BadRequestException('Store not found');
+        const moduleId = store.module_id || source.module_id || BigInt(2);
+        const newPriority = body.priority !== undefined && body.priority !== null && body.priority !== '' && Number(body.priority) > 0
+            ? Number(body.priority)
+            : null;
+        if (newPriority !== null) {
+            await this.prisma.advertisements.updateMany({
+                where: { module_id: moduleId, priority: { gte: newPriority } },
+                data: { priority: { increment: 1 } },
+            });
+        }
+        const [coverName, profileName, videoName] = await Promise.all([
+            addType === 'store_promotion'
+                ? files?.cover_image?.[0]
+                    ? this.saveAdFile(files.cover_image[0])
+                    : Promise.resolve(source.cover_image)
+                : Promise.resolve(null),
+            addType === 'store_promotion'
+                ? files?.profile_image?.[0]
+                    ? this.saveAdFile(files.profile_image[0])
+                    : Promise.resolve(source.profile_image)
+                : Promise.resolve(null),
+            addType === 'video_promotion'
+                ? files?.video_attachment?.[0]
+                    ? this.saveAdFile(files.video_attachment[0])
+                    : Promise.resolve(source.video_attachment)
+                : Promise.resolve(null),
+        ]);
+        const now = new Date();
+        const created = await this.prisma.advertisements.create({
+            data: {
+                store_id: store.id,
+                module_id: moduleId,
+                module_type: store.modules?.module_type || source.module_type || 'food',
+                add_type: addType,
+                title,
+                description: String(body.description ?? ''),
+                start_date: startDate,
+                end_date: endDate,
+                priority: newPriority,
+                is_rating_active: addType === 'store_promotion' && (body.is_rating_active === '1' || body.is_rating_active === 'true' || body.is_rating_active === true || body.is_rating_active === 1) ? 1 : 0,
+                is_review_active: addType === 'store_promotion' && (body.is_review_active === '1' || body.is_review_active === 'true' || body.is_review_active === true || body.is_review_active === 1) ? 1 : 0,
+                is_paid: 1,
+                is_updated: 0,
+                cover_image: coverName,
+                profile_image: profileName,
+                video_attachment: videoName,
+                created_by_id: BigInt(1),
+                created_by_type: 'App\\Models\\Admin',
+                status: 'approved',
+                created_at: now,
+                updated_at: now,
+            },
+        });
+        await Promise.all([
+            this.syncAdTranslations(created.id, 'title', this.parseJsonRecord(body.title_translations), now),
+            this.syncAdTranslations(created.id, 'description', this.parseJsonRecord(body.description_translations), now),
+        ]);
+        return { message: 'Advertisement Added Successfully', advertisement: created };
     }
     async updateAdvertisementStatus(id, body) {
+        if (body.status === 'paused' && !String(body.pause_note || '').trim()) {
+            throw new common_1.BadRequestException('Pause note is required');
+        }
+        if (body.status === 'denied' && !String(body.cancellation_note || '').trim()) {
+            throw new common_1.BadRequestException('Cancellation note is required');
+        }
         const ad = await this.prisma.advertisements.update({
             where: { id: BigInt(id) },
-            data: { status: body.status, updated_at: new Date() },
+            data: {
+                status: ['paused', 'approved', 'denied'].includes(body.status) ? body.status : undefined,
+                pause_note: body.pause_note ?? null,
+                cancellation_note: body.cancellation_note ?? null,
+                is_updated: 0,
+                updated_at: new Date(),
+            },
         });
-        return { message: 'Advertisement status updated', advertisement: ad };
+        const message = body.status === 'paused'
+            ? 'Advertisement Paused Successfully'
+            : body.status === 'denied'
+                ? 'Advertisement Denied Successfully'
+                : body.approved
+                    ? 'Advertisement Approved Successfully'
+                    : 'Advertisement Resumed Successfully';
+        return { message, advertisement: ad };
+    }
+    async toggleAdvertisementPaidStatus(id) {
+        const existing = await this.prisma.advertisements.findUnique({ where: { id: BigInt(id) } });
+        if (!existing)
+            throw new common_1.NotFoundException('Advertisement not found');
+        const ad = await this.prisma.advertisements.update({
+            where: { id: existing.id },
+            data: { is_paid: existing.is_paid === 1 ? 0 : 1, updated_at: new Date() },
+        });
+        return { message: 'Payment status updated Successfully', advertisement: ad };
+    }
+    async updateAdvertisementPriority(id, body) {
+        const existing = await this.prisma.advertisements.findUnique({ where: { id: BigInt(id) } });
+        if (!existing)
+            throw new common_1.NotFoundException('Advertisement not found');
+        const oldPriority = existing.priority;
+        const raw = body.priority_value;
+        const newPriority = raw !== undefined && raw !== null && raw !== '' && Number(raw) > 0 ? Number(raw) : null;
+        const modWhere = existing.module_id ? { module_id: existing.module_id } : {};
+        if (oldPriority !== newPriority) {
+            if (oldPriority === null && newPriority !== null) {
+                await this.prisma.advertisements.updateMany({
+                    where: { ...modWhere, priority: { gte: newPriority } },
+                    data: { priority: { increment: 1 } },
+                });
+            }
+            else if (oldPriority !== null && newPriority !== null) {
+                if (newPriority < oldPriority) {
+                    await this.prisma.advertisements.updateMany({
+                        where: { ...modWhere, priority: { gte: newPriority, lte: oldPriority - 1 } },
+                        data: { priority: { increment: 1 } },
+                    });
+                }
+                else if (newPriority > oldPriority) {
+                    await this.prisma.advertisements.updateMany({
+                        where: { ...modWhere, priority: { gte: oldPriority + 1, lte: newPriority } },
+                        data: { priority: { decrement: 1 } },
+                    });
+                }
+            }
+        }
+        await this.prisma.advertisements.update({
+            where: { id: existing.id },
+            data: { priority: newPriority, updated_at: new Date() },
+        });
+        await this.normalizeAdPriorities(existing.module_id);
+        return { message: 'Advertisement priority updated Successfully' };
+    }
+    async updateAdvertisementDate(id, body) {
+        if (!body.start_date || !body.end_date)
+            throw new common_1.BadRequestException('Start date and end date are required');
+        const startDate = new Date(body.start_date);
+        const endDate = new Date(body.end_date);
+        if (endDate < startDate)
+            throw new common_1.BadRequestException('End date must be greater than start date');
+        const ad = await this.prisma.advertisements.update({
+            where: { id: BigInt(id) },
+            data: { start_date: startDate, end_date: endDate, updated_at: new Date() },
+        });
+        return { message: 'Validity updated', advertisement: ad };
     }
     async deleteAdvertisement(id) {
-        await this.prisma.advertisements.delete({ where: { id: BigInt(id) } });
-        return { message: 'Advertisement deleted' };
+        const existing = await this.prisma.advertisements.findUnique({ where: { id: BigInt(id) } });
+        if (!existing)
+            throw new common_1.NotFoundException('Advertisement not found');
+        await this.prisma.translations.deleteMany({
+            where: { translationable_type: 'App\\Models\\Advertisement', translationable_id: existing.id },
+        });
+        await this.prisma.advertisements.delete({ where: { id: existing.id } });
+        await this.normalizeAdPriorities(existing.module_id);
+        return { message: 'Advertisement deleted successfully' };
     }
 };
 exports.AdminPromotionsController = AdminPromotionsController;
@@ -1445,20 +2028,76 @@ __decorate([
     __metadata("design:returntype", Promise)
 ], AdminPromotionsController.prototype, "deleteNotification", null);
 __decorate([
-    (0, common_1.Get)('advertisement/list'),
-    __param(0, (0, common_1.Query)('status')),
-    __param(1, (0, common_1.Query)('module_id')),
+    (0, common_1.Get)('advertisement/meta'),
+    __param(0, (0, common_1.Query)('module_id')),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String, String]),
+    __metadata("design:paramtypes", [String]),
+    __metadata("design:returntype", Promise)
+], AdminPromotionsController.prototype, "getAdvertisementMeta", null);
+__decorate([
+    (0, common_1.Get)('advertisement/list'),
+    __param(0, (0, common_1.Query)('mode')),
+    __param(1, (0, common_1.Query)('ads_type')),
+    __param(2, (0, common_1.Query)('request_type')),
+    __param(3, (0, common_1.Query)('status')),
+    __param(4, (0, common_1.Query)('search')),
+    __param(5, (0, common_1.Query)('module_id')),
+    __param(6, (0, common_1.Query)('page')),
+    __param(7, (0, common_1.Query)('limit')),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, String, String, String, String, String, Object, Object]),
     __metadata("design:returntype", Promise)
 ], AdminPromotionsController.prototype, "listAdvertisements", null);
 __decorate([
-    (0, common_1.Post)('advertisement/store'),
-    __param(0, (0, common_1.Body)()),
+    (0, common_1.Get)('advertisement/details/:id'),
+    __param(0, (0, common_1.Param)('id')),
+    __param(1, (0, common_1.Query)('module_id')),
+    __param(2, (0, common_1.Query)('request_page_type')),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [Object]),
+    __metadata("design:paramtypes", [String, String, String]),
+    __metadata("design:returntype", Promise)
+], AdminPromotionsController.prototype, "getAdvertisementDetails", null);
+__decorate([
+    (0, common_1.Post)('advertisement/store'),
+    (0, common_1.UseInterceptors)((0, platform_express_1.FileFieldsInterceptor)([
+        { name: 'cover_image', maxCount: 1 },
+        { name: 'profile_image', maxCount: 1 },
+        { name: 'video_attachment', maxCount: 1 },
+    ])),
+    __param(0, (0, common_1.Body)()),
+    __param(1, (0, common_1.UploadedFiles)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Object]),
     __metadata("design:returntype", Promise)
 ], AdminPromotionsController.prototype, "createAdvertisement", null);
+__decorate([
+    (0, common_1.Put)('advertisement/update/:id'),
+    (0, common_1.UseInterceptors)((0, platform_express_1.FileFieldsInterceptor)([
+        { name: 'cover_image', maxCount: 1 },
+        { name: 'profile_image', maxCount: 1 },
+        { name: 'video_attachment', maxCount: 1 },
+    ])),
+    __param(0, (0, common_1.Param)('id')),
+    __param(1, (0, common_1.Body)()),
+    __param(2, (0, common_1.UploadedFiles)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, Object, Object]),
+    __metadata("design:returntype", Promise)
+], AdminPromotionsController.prototype, "updateAdvertisement", null);
+__decorate([
+    (0, common_1.Post)('advertisement/copy/:id'),
+    (0, common_1.UseInterceptors)((0, platform_express_1.FileFieldsInterceptor)([
+        { name: 'cover_image', maxCount: 1 },
+        { name: 'profile_image', maxCount: 1 },
+        { name: 'video_attachment', maxCount: 1 },
+    ])),
+    __param(0, (0, common_1.Param)('id')),
+    __param(1, (0, common_1.Body)()),
+    __param(2, (0, common_1.UploadedFiles)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, Object, Object]),
+    __metadata("design:returntype", Promise)
+], AdminPromotionsController.prototype, "copyAdvertisement", null);
 __decorate([
     (0, common_1.Patch)('advertisement/status/:id'),
     __param(0, (0, common_1.Param)('id')),
@@ -1467,6 +2106,29 @@ __decorate([
     __metadata("design:paramtypes", [String, Object]),
     __metadata("design:returntype", Promise)
 ], AdminPromotionsController.prototype, "updateAdvertisementStatus", null);
+__decorate([
+    (0, common_1.Patch)('advertisement/paid-status/:id'),
+    __param(0, (0, common_1.Param)('id')),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String]),
+    __metadata("design:returntype", Promise)
+], AdminPromotionsController.prototype, "toggleAdvertisementPaidStatus", null);
+__decorate([
+    (0, common_1.Patch)('advertisement/priority/:id'),
+    __param(0, (0, common_1.Param)('id')),
+    __param(1, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, Object]),
+    __metadata("design:returntype", Promise)
+], AdminPromotionsController.prototype, "updateAdvertisementPriority", null);
+__decorate([
+    (0, common_1.Patch)('advertisement/update-date/:id'),
+    __param(0, (0, common_1.Param)('id')),
+    __param(1, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, Object]),
+    __metadata("design:returntype", Promise)
+], AdminPromotionsController.prototype, "updateAdvertisementDate", null);
 __decorate([
     (0, common_1.Delete)('advertisement/delete/:id'),
     __param(0, (0, common_1.Param)('id')),

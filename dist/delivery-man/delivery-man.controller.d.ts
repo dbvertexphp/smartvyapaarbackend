@@ -14,6 +14,7 @@ export declare class DeliveryManController {
         password: string;
     }): Promise<{
         token: string;
+        topic: string;
         delivery_man: {
             id: number;
             f_name: string | null;
@@ -23,18 +24,114 @@ export declare class DeliveryManController {
             zone_id: number | null;
         };
     }>;
-    profile(auth?: string): Promise<{
+    register(body: any): Promise<{
+        message: string;
         id: number;
+    }>;
+    sendOtpOnPhoneNumber(body: {
+        phone?: string;
+    }): Promise<{
+        message: string;
+        phone: string;
+    }>;
+    testOtp(): Promise<{
+        message: string;
+    }>;
+    forgotPassword(body: {
+        phone?: string;
+        email?: string;
+    }): Promise<{
+        message: string;
+    }>;
+    verifyToken(body: {
+        phone?: string;
+        email?: string;
+        reset_token?: string;
+    }): Promise<{
+        message: string;
+    }>;
+    firebaseVerifyToken(body: {
+        phone?: string;
+        sessionInfo?: string;
+        otp?: string;
+    }): Promise<{
+        message: string;
+    }>;
+    resetPassword(body: {
+        phone?: string;
+        email?: string;
+        reset_token?: string;
+        password?: string;
+        confirm_password?: string;
+    }): Promise<{
+        message: string;
+    }>;
+    profile(auth?: string, qToken?: string): Promise<{
+        id: number;
+        zone_id: number | null;
+        zone_name: string | null;
+        avg_rating: number;
+        rating_count: number;
+        balance: number;
+        total_earning: number;
+        cash_in_hands: number;
+        total_withdrawn: number;
+        pending_withdraw: number;
+        email: string | null;
+        password: string;
         f_name: string | null;
         l_name: string | null;
         phone: string;
-        email: string | null;
-        zone_id: number | null;
-        order_count: number;
-        active: number;
+        image: string | null;
+        created_at: Date | null;
+        updated_at: Date | null;
+        type: string;
         status: number;
+        otp: string | null;
+        fcm_token: string | null;
+        order_count: number;
+        store_id: bigint | null;
+        active: number;
+        aadhaar_number: string | null;
+        aadhaar_image: string | null;
+        pan_number: string | null;
+        pan_image: string | null;
+        auth_token: string | null;
+        identity_number: string | null;
+        identity_type: string | null;
+        identity_image: string | null;
+        earning: number;
+        current_orders: number;
+        application_status: string;
+        assigned_order_count: number;
+        vehicle_id: bigint | null;
     }>;
-    currentOrders(auth?: string): Promise<{
+    getNotifications(auth?: string, qToken?: string): Promise<{
+        id: bigint;
+        created_at: Date | null;
+        updated_at: Date | null;
+        data: string | null;
+        status: number;
+        user_id: bigint | null;
+        vendor_id: bigint | null;
+        delivery_man_id: bigint | null;
+    }[]>;
+    updateProfile(auth?: string, qToken?: string, body?: any): Promise<{
+        message: string;
+    }>;
+    activeStatus(auth?: string, qToken?: string): Promise<{
+        message: string;
+        active: number;
+    }>;
+    updateFcmToken(auth?: string, qToken?: string, body?: {
+        fcm_token?: string;
+    }): Promise<{
+        message: string;
+    }>;
+    removeAccount(auth?: string, qToken?: string): Promise<{
+        message: string;
+    }>;
+    currentOrders(auth?: string, qToken?: string): Promise<{
         id: bigint;
         created_at: Date | null;
         updated_at: Date | null;
@@ -108,7 +205,7 @@ export declare class DeliveryManController {
         extra_packaging_amount: number;
         ref_bonus_amount: number;
     }[]>;
-    allOrders(auth?: string): Promise<{
+    latestOrders(auth?: string, qToken?: string): Promise<{
         id: bigint;
         created_at: Date | null;
         updated_at: Date | null;
@@ -182,11 +279,467 @@ export declare class DeliveryManController {
         extra_packaging_amount: number;
         ref_bonus_amount: number;
     }[]>;
-    updateOrderStatus(auth: string, body: {
+    allOrders(auth?: string, qToken?: string): Promise<{
+        id: bigint;
+        created_at: Date | null;
+        updated_at: Date | null;
+        zone_id: bigint | null;
+        distance: number;
+        otp: string | null;
+        is_guest: number;
+        user_id: bigint | null;
+        module_id: bigint;
+        pending: Date | null;
+        accepted: Date | null;
+        confirmed: Date | null;
+        processing: Date | null;
+        handover: Date | null;
+        picked_up: Date | null;
+        store_id: bigint | null;
+        delivery_time: string | null;
+        prescription_order: number;
+        cutlery: number;
+        additional_charge: number;
+        order_amount: import("@prisma/client/runtime/library").Decimal;
+        coupon_discount_amount: import("@prisma/client/runtime/library").Decimal;
+        coupon_discount_title: string | null;
+        payment_status: string;
+        order_status: string;
+        total_tax_amount: import("@prisma/client/runtime/library").Decimal;
+        payment_method: string | null;
+        transaction_reference: string | null;
+        delivery_address_id: bigint | null;
+        delivery_man_id: bigint | null;
+        coupon_code: string | null;
+        order_note: string | null;
+        order_type: string;
+        checked: number;
+        delivery_charge: import("@prisma/client/runtime/library").Decimal;
+        schedule_at: Date | null;
+        callback: string | null;
+        delivered: Date | null;
+        canceled: Date | null;
+        refund_requested: Date | null;
+        refunded: Date | null;
+        delivery_address: string | null;
+        scheduled: number;
+        store_discount_amount: import("@prisma/client/runtime/library").Decimal;
+        original_delivery_charge: import("@prisma/client/runtime/library").Decimal;
+        failed: Date | null;
+        adjusment: import("@prisma/client/runtime/library").Decimal;
+        edited: number;
+        order_attachment: string | null;
+        parcel_category_id: bigint | null;
+        receiver_details: string | null;
+        charge_payer: string | null;
+        dm_tips: number;
+        free_delivery_by: string | null;
+        refund_request_canceled: Date | null;
+        tax_status: string | null;
+        dm_vehicle_id: bigint | null;
+        cancellation_reason: string | null;
+        canceled_by: string | null;
+        coupon_created_by: string | null;
+        discount_on_product_by: string;
+        processing_time: string | null;
+        unavailable_item_note: string | null;
+        delivery_instruction: string | null;
+        tax_percentage: number | null;
+        order_proof: string | null;
+        partially_paid_amount: number;
+        flash_admin_discount_amount: number;
+        flash_store_discount_amount: number;
+        cash_back_id: bigint | null;
+        extra_packaging_amount: number;
+        ref_bonus_amount: number;
+    }[]>;
+    getOrderDetails(auth?: string, qToken?: string, orderId?: string): Promise<{
+        add_ons: string | null;
+        id: bigint;
+        created_at: Date | null;
+        updated_at: Date | null;
+        item_id: bigint | null;
+        price: import("@prisma/client/runtime/library").Decimal;
+        quantity: number;
+        variation: string | null;
+        discount_type: string;
+        order_id: bigint | null;
+        item_details: string | null;
+        discount_on_item: import("@prisma/client/runtime/library").Decimal | null;
+        tax_amount: import("@prisma/client/runtime/library").Decimal;
+        variant: string | null;
+        item_campaign_id: bigint | null;
+        total_add_on_price: import("@prisma/client/runtime/library").Decimal;
+    }[]>;
+    getOrder(auth?: string, qToken?: string, orderId?: string): Promise<{
+        store: {
+            email: string | null;
+            phone: string;
+            id: bigint;
+            created_at: Date | null;
+            updated_at: Date | null;
+            zone_id: bigint | null;
+            name: string;
+            status: number;
+            slug: string | null;
+            order_count: number;
+            module_id: bigint;
+            address: string | null;
+            latitude: string | null;
+            longitude: string | null;
+            vendor_id: bigint;
+            logo: string | null;
+            per_km_shipping_charge: number;
+            minimum_shipping_charge: import("@prisma/client/runtime/library").Decimal;
+            maximum_shipping_charge: number | null;
+            tax: import("@prisma/client/runtime/library").Decimal | null;
+            veg: number;
+            rating: string | null;
+            is_new: number | null;
+            footer_text: string | null;
+            minimum_order: import("@prisma/client/runtime/library").Decimal;
+            comission: import("@prisma/client/runtime/library").Decimal | null;
+            schedule_order: number;
+            free_delivery: number;
+            cover_photo: string | null;
+            delivery: number;
+            take_away: number;
+            item_section: number;
+            reviews_section: number;
+            active: number;
+            off_day: string;
+            gst: string | null;
+            self_delivery_system: number;
+            pos_system: number;
+            delivery_time: string | null;
+            non_veg: number;
+            total_order: number;
+            order_place_to_schedule_interval: number | null;
+            featured: number;
+            prescription_order: number;
+            cutlery: number;
+            meta_title: string | null;
+            meta_description: string | null;
+            meta_image: string | null;
+            announcement: number;
+            announcement_message: string | null;
+            store_business_model: string;
+            package_id: bigint | null;
+            pickup_zone_id: string | null;
+            comment: string | null;
+            gst_number: string | null;
+            gst_image: string | null;
+            aadhaar_number: string | null;
+            aadhaar_image: string | null;
+            msme_number: string | null;
+            msme_image: string | null;
+            pan_number: string | null;
+            pan_image: string | null;
+            fssai_number: string | null;
+            fssai_image: string | null;
+        } | null;
+        customer: {
+            email: string | null;
+            f_name: string | null;
+            l_name: string | null;
+            phone: string | null;
+            id: bigint;
+            image: string | null;
+        } | null;
+        details: {
+            add_ons: string | null;
+            id: bigint;
+            created_at: Date | null;
+            updated_at: Date | null;
+            item_id: bigint | null;
+            price: import("@prisma/client/runtime/library").Decimal;
+            quantity: number;
+            variation: string | null;
+            discount_type: string;
+            order_id: bigint | null;
+            item_details: string | null;
+            discount_on_item: import("@prisma/client/runtime/library").Decimal | null;
+            tax_amount: import("@prisma/client/runtime/library").Decimal;
+            variant: string | null;
+            item_campaign_id: bigint | null;
+            total_add_on_price: import("@prisma/client/runtime/library").Decimal;
+        }[];
+        delivery_man_id: bigint;
+        id: bigint;
+        created_at: Date | null;
+        updated_at: Date | null;
+        zone_id: bigint | null;
+        distance: number;
+        otp: string | null;
+        is_guest: number;
+        user_id: bigint | null;
+        module_id: bigint;
+        pending: Date | null;
+        accepted: Date | null;
+        confirmed: Date | null;
+        processing: Date | null;
+        handover: Date | null;
+        picked_up: Date | null;
+        store_id: bigint | null;
+        delivery_time: string | null;
+        prescription_order: number;
+        cutlery: number;
+        additional_charge: number;
+        order_amount: import("@prisma/client/runtime/library").Decimal;
+        coupon_discount_amount: import("@prisma/client/runtime/library").Decimal;
+        coupon_discount_title: string | null;
+        payment_status: string;
+        order_status: string;
+        total_tax_amount: import("@prisma/client/runtime/library").Decimal;
+        payment_method: string | null;
+        transaction_reference: string | null;
+        delivery_address_id: bigint | null;
+        coupon_code: string | null;
+        order_note: string | null;
+        order_type: string;
+        checked: number;
+        delivery_charge: import("@prisma/client/runtime/library").Decimal;
+        schedule_at: Date | null;
+        callback: string | null;
+        delivered: Date | null;
+        canceled: Date | null;
+        refund_requested: Date | null;
+        refunded: Date | null;
+        delivery_address: string | null;
+        scheduled: number;
+        store_discount_amount: import("@prisma/client/runtime/library").Decimal;
+        original_delivery_charge: import("@prisma/client/runtime/library").Decimal;
+        failed: Date | null;
+        adjusment: import("@prisma/client/runtime/library").Decimal;
+        edited: number;
+        order_attachment: string | null;
+        parcel_category_id: bigint | null;
+        receiver_details: string | null;
+        charge_payer: string | null;
+        dm_tips: number;
+        free_delivery_by: string | null;
+        refund_request_canceled: Date | null;
+        tax_status: string | null;
+        dm_vehicle_id: bigint | null;
+        cancellation_reason: string | null;
+        canceled_by: string | null;
+        coupon_created_by: string | null;
+        discount_on_product_by: string;
+        processing_time: string | null;
+        unavailable_item_note: string | null;
+        delivery_instruction: string | null;
+        tax_percentage: number | null;
+        order_proof: string | null;
+        partially_paid_amount: number;
+        flash_admin_discount_amount: number;
+        flash_store_discount_amount: number;
+        cash_back_id: bigint | null;
+        extra_packaging_amount: number;
+        ref_bonus_amount: number;
+    }>;
+    acceptOrder(auth?: string, qToken?: string, body?: {
+        order_id: number;
+    }): Promise<{
+        message: string;
+    }>;
+    updateOrderStatus(auth?: string, qToken?: string, body?: {
+        order_id: number;
+        status: string;
+        otp?: string;
+    }): Promise<{
+        message: string;
+        updated: number;
+    }>;
+    updatePaymentStatus(auth?: string, qToken?: string, body?: {
         order_id: number;
         status: string;
     }): Promise<{
         message: string;
-        updated: number;
+    }>;
+    sendOrderOtp(auth?: string, qToken?: string, body?: {
+        order_id: number;
+    }): Promise<{
+        message: string;
+    }>;
+    recordLocationData(auth?: string, qToken?: string, body?: any): Promise<{
+        message: string;
+    }>;
+    orderDeliveryHistory(auth?: string, qToken?: string, orderId?: string): Promise<{
+        id: bigint;
+        created_at: Date | null;
+        updated_at: Date | null;
+        latitude: string | null;
+        longitude: string | null;
+        delivery_man_id: bigint | null;
+        order_id: bigint | null;
+        time: Date | null;
+        location: string | null;
+    }[]>;
+    withdrawMethodList(auth?: string, qToken?: string): Promise<{
+        id: bigint;
+        created_at: Date | null;
+        updated_at: Date | null;
+        is_active: number;
+        method_name: string;
+        method_fields: string;
+        is_default: number;
+    }[]>;
+    disbursementReport(auth?: string, qToken?: string, limit?: string, offset?: string): Promise<{
+        total_size: number;
+        limit: number;
+        offset: number;
+        disbursements: {
+            id: bigint;
+            created_at: Date | null;
+            updated_at: Date | null;
+            status: string;
+            store_id: bigint | null;
+            payment_method: bigint;
+            delivery_man_id: bigint | null;
+            disbursement_id: bigint;
+            disbursement_amount: number;
+        }[];
+    }>;
+    dmWithdrawMethods(auth?: string, qToken?: string): Promise<{
+        total_size: number;
+        methods: {
+            id: bigint;
+            created_at: Date | null;
+            updated_at: Date | null;
+            store_id: bigint | null;
+            method_name: string;
+            method_fields: string;
+            delivery_man_id: bigint | null;
+            withdrawal_method_id: bigint;
+            is_default: number;
+        }[];
+    }>;
+    dmWithdrawMethodStore(auth?: string, qToken?: string, body?: any): Promise<{
+        message: string;
+        data: {
+            id: bigint;
+            created_at: Date | null;
+            updated_at: Date | null;
+            store_id: bigint | null;
+            method_name: string;
+            method_fields: string;
+            delivery_man_id: bigint | null;
+            withdrawal_method_id: bigint;
+            is_default: number;
+        };
+    }>;
+    dmWithdrawMethodDefault(auth?: string, qToken?: string, body?: {
+        id: number;
+        is_default?: number;
+    }): Promise<{
+        message: string;
+    }>;
+    dmWithdrawMethodDelete(auth?: string, qToken?: string, qId?: string, body?: {
+        id?: number;
+    }): Promise<{
+        message: string;
+    }>;
+    makePayment(auth?: string, qToken?: string, body?: {
+        amount?: number;
+        payment_gateway?: string;
+    }): Promise<{
+        redirect_link: string;
+        message: string;
+        delivery_man_id: number;
+        amount: number;
+    }>;
+    makeWalletAdjustment(auth?: string, qToken?: string): Promise<{
+        message: string;
+        adjusted_amount: number;
+    }>;
+    walletPaymentList(auth?: string, qToken?: string): Promise<{
+        transactions: {
+            id: bigint;
+            created_at: Date | null;
+            updated_at: Date | null;
+            type: string;
+            method: string;
+            amount: import("@prisma/client/runtime/library").Decimal;
+            created_by: string;
+            from_type: string;
+            from_id: bigint;
+            current_balance: import("@prisma/client/runtime/library").Decimal;
+            ref: string | null;
+        }[];
+    }>;
+    walletProvidedEarningList(auth?: string, qToken?: string): Promise<{
+        transactions: {
+            id: bigint;
+            created_at: Date | null;
+            updated_at: Date | null;
+            method: string | null;
+            amount: import("@prisma/client/runtime/library").Decimal;
+            delivery_man_id: bigint;
+            ref: string | null;
+        }[];
+    }>;
+    private getOrCreateDmUserInfo;
+    dmConversations(auth?: string, qToken?: string, limit?: string, offset?: string): Promise<{
+        total_size: number;
+        limit: number;
+        offset: number;
+        conversations: {
+            id: bigint;
+            created_at: Date | null;
+            updated_at: Date | null;
+            sender_id: bigint;
+            sender_type: string;
+            receiver_id: bigint;
+            receiver_type: string;
+            last_message_id: bigint | null;
+            last_message_time: Date | null;
+            unread_message_count: number;
+        }[];
+    }>;
+    dmSearchConversations(auth?: string, qToken?: string, name?: string): Promise<{
+        conversations: {
+            id: bigint;
+            created_at: Date | null;
+            updated_at: Date | null;
+            sender_id: bigint;
+            sender_type: string;
+            receiver_id: bigint;
+            receiver_type: string;
+            last_message_id: bigint | null;
+            last_message_time: Date | null;
+            unread_message_count: number;
+        }[];
+        query: string;
+    }>;
+    dmMessages(auth?: string, qToken?: string, convId?: string, limit?: string, offset?: string): Promise<{
+        total_size: number;
+        limit: number;
+        offset: number;
+        messages: {
+            message: string | null;
+            id: bigint;
+            created_at: Date | null;
+            updated_at: Date | null;
+            order_id: bigint | null;
+            sender_id: bigint | null;
+            conversation_id: bigint | null;
+            file: string | null;
+            is_seen: number;
+        }[];
+    }>;
+    dmMessagesStore(auth?: string, qToken?: string, body?: any): Promise<{
+        message: string;
+        conversation_id: number;
+        data: {
+            message: string | null;
+            id: bigint;
+            created_at: Date | null;
+            updated_at: Date | null;
+            order_id: bigint | null;
+            sender_id: bigint | null;
+            conversation_id: bigint | null;
+            file: string | null;
+            is_seen: number;
+        };
     }>;
 }

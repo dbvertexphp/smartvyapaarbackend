@@ -718,17 +718,81 @@ let AdminPanelController = class AdminPanelController {
         });
         return { message: 'Order items updated', order: updated };
     }
-    async listItems(search, storeId, categoryId, moduleId, lowStock, page = '1', limit = '25') {
-        const take = Math.min(Number(limit) || 25, 100);
+    async getStoreData() {
+        const [uncheckedStoreOrder, uncheckedParcelOrder, latestPendingStore, pendingStoreCount] = await Promise.all([
+            this.prisma.orders.findFirst({
+                where: { checked: 0, order_type: { not: 'parcel' } },
+                orderBy: { id: 'desc' },
+                select: { id: true, module_id: true },
+            }),
+            this.prisma.orders.findFirst({
+                where: { checked: 0, order_type: 'parcel' },
+                orderBy: { id: 'desc' },
+                select: { id: true, module_id: true },
+            }),
+            this.prisma.stores.findFirst({
+                where: { status: 0 },
+                orderBy: { id: 'desc' },
+                select: { id: true, name: true, module_id: true },
+            }),
+            this.prisma.stores.count({ where: { status: 0 } }),
+        ]);
+        let newOrder = 0;
+        let type = 'store_order';
+        let moduleId = 0;
+        let orderId = 0;
+        if (uncheckedStoreOrder) {
+            newOrder = 1;
+            type = 'store_order';
+            moduleId = Number(uncheckedStoreOrder.module_id || 0);
+            orderId = Number(uncheckedStoreOrder.id);
+        }
+        else if (uncheckedParcelOrder) {
+            newOrder = 1;
+            type = 'parcel';
+            moduleId = Number(uncheckedParcelOrder.module_id || 0);
+            orderId = Number(uncheckedParcelOrder.id);
+        }
+        return {
+            success: 1,
+            data: {
+                new_order: newOrder,
+                order_id: orderId,
+                type,
+                module_id: moduleId,
+                pending_store_count: pendingStoreCount,
+                latest_pending_store_id: latestPendingStore ? Number(latestPendingStore.id) : 0,
+                latest_pending_store_name: latestPendingStore?.name || '',
+                latest_pending_store_module_id: latestPendingStore ? Number(latestPendingStore.module_id || 0) : 0,
+            },
+        };
+    }
+    async markOrdersChecked() {
+        await this.prisma.orders.updateMany({
+            where: { checked: 0 },
+            data: { checked: 1 },
+        });
+        return { message: 'Orders marked as checked' };
+    }
+    async listItems(search, storeId, categoryId, subCategoryId, moduleId, lowStock, fromDate, toDate, startId, endId, page = '1', limit = '25') {
+        const take = Math.min(Number(limit) || 25, 1000);
         const skip = (Math.max(Number(page) || 1, 1) - 1) * take;
         const where = {};
-        if (search)
-            where.name = { contains: search, mode: 'insensitive' };
-        if (storeId)
+        if (search?.trim()) {
+            const q = search.trim();
+            where.OR = [
+                { name: { contains: q, mode: 'insensitive' } },
+                ...(/^\d+$/.test(q) ? [{ id: BigInt(q) }] : []),
+            ];
+        }
+        if (storeId && /^\d+$/.test(storeId))
             where.store_id = BigInt(storeId);
-        if (moduleId)
+        if (moduleId && moduleId !== 'all' && /^\d+$/.test(moduleId))
             where.module_id = BigInt(moduleId);
-        if (categoryId) {
+        if (subCategoryId && /^\d+$/.test(subCategoryId)) {
+            where.category_id = BigInt(subCategoryId);
+        }
+        else if (categoryId && /^\d+$/.test(categoryId)) {
             const catBig = BigInt(categoryId);
             const childCats = await this.prisma.categories.findMany({
                 where: { parent_id: Number(categoryId) },
@@ -738,9 +802,24 @@ let AdminPanelController = class AdminPanelController {
         }
         if (lowStock === '1')
             where.stock = { lte: 10 };
-        const [total, rows] = await Promise.all([
+        if (fromDate || toDate) {
+            where.created_at = {};
+            if (fromDate)
+                where.created_at.gte = new Date(fromDate);
+            if (toDate) {
+                const end = new Date(toDate);
+                end.setHours(23, 59, 59, 999);
+                where.created_at.lte = end;
+            }
+        }
+        if (startId && /^\d+$/.test(startId))
+            where.id = { ...(where.id || {}), gte: BigInt(startId) };
+        if (endId && /^\d+$/.test(endId))
+            where.id = { ...(where.id || {}), lte: BigInt(endId) };
+        const [total, rows, languages] = await Promise.all([
             this.prisma.items.count({ where }),
             this.prisma.items.findMany({ where, take, skip, orderBy: { id: 'desc' } }),
+            this.getBannerLanguages(),
         ]);
         const catIds = [...new Set(rows.map((i) => i.category_id).filter(Boolean))];
         const storeIds = [...new Set(rows.map((i) => i.store_id).filter(Boolean))];
@@ -759,15 +838,114 @@ let AdminPanelController = class AdminPanelController {
             const st = storeMap.get(String(it.store_id));
             return {
                 ...it,
+                price: Number(it.price || 0),
+                discount: Number(it.discount || 0),
+                tax: Number(it.tax || 0),
                 category_name: it.category_id ? catMap.get(String(it.category_id)) || '-' : '-',
                 store_name: st?.name || 'Store deleted!',
                 zone_name: st?.zone_id ? zoneMap.get(String(st.zone_id)) || '-' : '-',
                 unit_name: it.unit_id ? unitMap.get(String(it.unit_id)) || 'Unit' : 'BAG',
             };
         });
-        return { total, page: Number(page) || 1, limit: take, data };
+        return { total, page: Number(page) || 1, limit: take, languages, data };
+    }
+    async getItemDetails(id) {
+        const item = await this.prisma.items.findUnique({ where: { id: BigInt(id) } });
+        if (!item)
+            throw new common_1.NotFoundException('Item not found');
+        const [store, category, unit, translations, reviews, languages] = await Promise.all([
+            this.prisma.stores.findUnique({
+                where: { id: item.store_id },
+                select: { id: true, name: true, zone_id: true, logo: true, phone: true, email: true },
+            }),
+            item.category_id
+                ? this.prisma.categories.findUnique({ where: { id: item.category_id }, select: { id: true, name: true, parent_id: true, position: true } })
+                : Promise.resolve(null),
+            item.unit_id
+                ? this.prisma.units.findUnique({ where: { id: item.unit_id }, select: { id: true, unit: true } })
+                : Promise.resolve(null),
+            this.prisma.translations.findMany({
+                where: { translationable_type: 'App\\Models\\Item', translationable_id: item.id },
+            }),
+            this.prisma.reviews.findMany({
+                where: { item_id: item.id },
+                orderBy: { id: 'desc' },
+                take: 100,
+            }),
+            this.getBannerLanguages(),
+        ]);
+        let parentCategory = null;
+        if (category?.position === 1 && category.parent_id) {
+            parentCategory = await this.prisma.categories.findUnique({
+                where: { id: BigInt(category.parent_id) },
+                select: { id: true, name: true },
+            });
+        }
+        let zoneName = '';
+        if (store?.zone_id) {
+            const z = await this.prisma.zones.findUnique({ where: { id: store.zone_id }, select: { name: true } });
+            zoneName = z?.name || '';
+        }
+        const userIds = [...new Set(reviews.map((r) => r.user_id).filter(Boolean))];
+        const users = userIds.length
+            ? await this.prisma.users.findMany({
+                where: { id: { in: userIds } },
+                select: { id: true, f_name: true, l_name: true, phone: true, image: true },
+            })
+            : [];
+        const userMap = new Map(users.map((u) => [String(u.id), u]));
+        const ratingCounts = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
+        let ratingSum = 0;
+        const enrichedReviews = reviews.map((r) => {
+            const rt = Math.min(5, Math.max(1, Math.round(Number(r.rating || 5))));
+            ratingCounts[rt] = (ratingCounts[rt] || 0) + 1;
+            ratingSum += Number(r.rating || 0);
+            const u = r.user_id ? userMap.get(String(r.user_id)) : null;
+            return {
+                ...r,
+                customer_name: u ? `${u.f_name || ''} ${u.l_name || ''}`.trim() || 'Customer' : 'Customer',
+                customer_phone: u?.phone || '',
+            };
+        });
+        const nameTrans = {};
+        const descTrans = {};
+        for (const t of translations) {
+            if (!t.locale)
+                continue;
+            if (t.key === 'name')
+                nameTrans[t.locale] = t.value || '';
+            if (t.key === 'description')
+                descTrans[t.locale] = t.value || '';
+        }
+        return {
+            data: {
+                ...item,
+                price: Number(item.price || 0),
+                discount: Number(item.discount || 0),
+                tax: Number(item.tax || 0),
+                store_name: store?.name || '',
+                store_text: store ? (zoneName ? `${store.name} (${zoneName})` : store.name) : '',
+                category_name: parentCategory ? parentCategory.name : category?.name || '-',
+                sub_category_name: parentCategory ? category?.name || '' : '',
+                main_category_id: parentCategory ? Number(parentCategory.id) : category ? Number(category.id) : '',
+                sub_category_id: parentCategory && category ? Number(category.id) : '',
+                unit_name: unit?.unit || 'BAG',
+                name_translations: nameTrans,
+                description_translations: descTrans,
+                reviews: enrichedReviews,
+                review_count: reviews.length,
+                avg_rating: reviews.length ? Number((ratingSum / reviews.length).toFixed(1)) : Number(item.avg_rating || 0),
+                rating_counts: ratingCounts,
+            },
+            languages,
+        };
     }
     async createItem(body, file) {
+        const name = String(body.name ?? '').trim();
+        if (!name)
+            throw new common_1.BadRequestException('Default name is required!');
+        if (!body.store_id)
+            throw new common_1.BadRequestException('Please select a store');
         const now = new Date();
         let imageName = body.image || 'def.png';
         if (file) {
@@ -777,12 +955,22 @@ let AdminPanelController = class AdminPanelController {
             await (0, promises_1.mkdir)(dir, { recursive: true });
             await (0, promises_1.writeFile)((0, path_1.join)(dir, imageName), file.buffer);
         }
+        const catIdsArr = [];
+        if (body.category_id)
+            catIdsArr.push({ id: String(body.category_id), position: 1 });
+        if (body.sub_category_id)
+            catIdsArr.push({ id: String(body.sub_category_id), position: 2 });
+        const finalCatId = body.sub_category_id || body.category_id || null;
         const item = await this.prisma.items.create({
             data: {
-                name: body.name,
+                name,
                 description: body.description || '',
                 image: imageName,
-                category_id: body.category_id ? BigInt(body.category_id) : null,
+                category_id: finalCatId ? BigInt(finalCatId) : null,
+                category_ids: catIdsArr.length ? JSON.stringify(catIdsArr) : '[]',
+                variations: body.variations || '[]',
+                choice_options: body.choice_options || '[]',
+                attributes: body.attributes || '[]',
                 store_id: BigInt(body.store_id || 1),
                 module_id: BigInt(body.module_id || 2),
                 unit_id: body.unit_id ? BigInt(body.unit_id) : null,
@@ -794,64 +982,165 @@ let AdminPanelController = class AdminPanelController {
                 stock: Number(body.stock ?? 100),
                 maximum_cart_quantity: body.maximum_cart_quantity ? Number(body.maximum_cart_quantity) : null,
                 veg: Number(body.veg ?? 0),
+                organic: Number(body.organic ?? 0),
+                recommended: Number(body.recommended ?? 0),
                 status: Number(body.status ?? 1),
                 created_at: now,
                 updated_at: now,
             },
         });
-        return { message: 'Item created successfully', item };
+        const nameTrans = this.parseTranslationsPayload(body.name_translations);
+        const descTrans = this.parseTranslationsPayload(body.description_translations);
+        for (const [locale, val] of Object.entries(nameTrans)) {
+            const text = String(val ?? '').trim();
+            if (locale !== 'default' && text) {
+                await this.prisma.translations.create({
+                    data: { translationable_type: 'App\\Models\\Item', translationable_id: item.id, locale, key: 'name', value: text, created_at: now, updated_at: now },
+                });
+            }
+        }
+        for (const [locale, val] of Object.entries(descTrans)) {
+            const text = String(val ?? '').trim();
+            if (locale !== 'default' && text) {
+                await this.prisma.translations.create({
+                    data: { translationable_type: 'App\\Models\\Item', translationable_id: item.id, locale, key: 'description', value: text, created_at: now, updated_at: now },
+                });
+            }
+        }
+        return { message: 'Item added successfully', item };
     }
-    async updateItem(id, body) {
-        const item = await this.prisma.items.update({
-            where: { id: BigInt(id) },
-            data: {
-                ...(body.name !== undefined ? { name: body.name } : {}),
-                ...(body.description !== undefined ? { description: body.description } : {}),
-                ...(body.price !== undefined ? { price: Number(body.price) } : {}),
-                ...(body.discount !== undefined ? { discount: Number(body.discount) } : {}),
-                ...(body.discount_type !== undefined ? { discount_type: body.discount_type } : {}),
-                ...(body.stock !== undefined ? { stock: Number(body.stock) } : {}),
-                ...(body.category_id ? { category_id: BigInt(body.category_id) } : {}),
-                ...(body.store_id ? { store_id: BigInt(body.store_id) } : {}),
-                ...(body.unit_id ? { unit_id: BigInt(body.unit_id) } : {}),
-                ...(body.maximum_cart_quantity !== undefined && body.maximum_cart_quantity !== ''
-                    ? { maximum_cart_quantity: Number(body.maximum_cart_quantity) }
-                    : {}),
-                ...(body.status !== undefined ? { status: Number(body.status) } : {}),
-                ...(body.recommended !== undefined ? { recommended: Number(body.recommended) } : {}),
-                ...(body.organic !== undefined ? { organic: Number(body.organic) } : {}),
-                updated_at: new Date(),
-            },
-        });
+    async updateItem(id, body, file) {
+        const now = new Date();
+        const data = { updated_at: now };
+        if (body.name !== undefined)
+            data.name = String(body.name).trim();
+        if (body.description !== undefined)
+            data.description = body.description;
+        if (body.price !== undefined)
+            data.price = Number(body.price);
+        if (body.discount !== undefined)
+            data.discount = Number(body.discount);
+        if (body.discount_type !== undefined)
+            data.discount_type = body.discount_type;
+        if (body.stock !== undefined)
+            data.stock = Number(body.stock);
+        if (body.sub_category_id || body.category_id) {
+            const catIdsArr = [];
+            if (body.category_id)
+                catIdsArr.push({ id: String(body.category_id), position: 1 });
+            if (body.sub_category_id)
+                catIdsArr.push({ id: String(body.sub_category_id), position: 2 });
+            data.category_id = BigInt(body.sub_category_id || body.category_id);
+            if (catIdsArr.length)
+                data.category_ids = JSON.stringify(catIdsArr);
+        }
+        if (body.store_id)
+            data.store_id = BigInt(body.store_id);
+        if (body.unit_id)
+            data.unit_id = BigInt(body.unit_id);
+        if (body.maximum_cart_quantity !== undefined && body.maximum_cart_quantity !== '') {
+            data.maximum_cart_quantity = Number(body.maximum_cart_quantity);
+        }
+        if (body.variations !== undefined)
+            data.variations = body.variations;
+        if (body.choice_options !== undefined)
+            data.choice_options = body.choice_options;
+        if (body.attributes !== undefined)
+            data.attributes = body.attributes;
+        if (body.status !== undefined)
+            data.status = Number(body.status);
+        if (body.recommended !== undefined)
+            data.recommended = Number(body.recommended);
+        if (body.organic !== undefined)
+            data.organic = Number(body.organic);
+        if (file) {
+            const ext = (0, path_1.extname)(file.originalname) || '.png';
+            const imageName = `${Date.now()}-${Math.round(Math.random() * 1e6)}${ext}`;
+            const dir = (0, path_1.join)(process.cwd(), 'uploads', 'product');
+            await (0, promises_1.mkdir)(dir, { recursive: true });
+            await (0, promises_1.writeFile)((0, path_1.join)(dir, imageName), file.buffer);
+            data.image = imageName;
+        }
+        const item = await this.prisma.items.update({ where: { id: BigInt(id) }, data });
+        const syncTrans = async (key, raw) => {
+            if (raw === undefined)
+                return;
+            const map = this.parseTranslationsPayload(raw);
+            for (const [locale, val] of Object.entries(map)) {
+                if (locale === 'default')
+                    continue;
+                const text = String(val ?? '').trim();
+                const existing = await this.prisma.translations.findFirst({
+                    where: { translationable_type: 'App\\Models\\Item', translationable_id: item.id, locale, key },
+                });
+                if (existing) {
+                    if (text)
+                        await this.prisma.translations.update({ where: { id: existing.id }, data: { value: text, updated_at: now } });
+                    else
+                        await this.prisma.translations.delete({ where: { id: existing.id } });
+                }
+                else if (text) {
+                    await this.prisma.translations.create({
+                        data: { translationable_type: 'App\\Models\\Item', translationable_id: item.id, locale, key, value: text, created_at: now, updated_at: now },
+                    });
+                }
+            }
+        };
+        await Promise.all([
+            syncTrans('name', body.name_translations),
+            syncTrans('description', body.description_translations),
+        ]);
         return { message: 'Item updated successfully', item };
     }
     async bulkImportItems(body) {
         const rows = Array.isArray(body?.rows) ? body.rows : [];
+        if (!rows.length)
+            throw new common_1.BadRequestException('No rows found to import');
         const now = new Date();
         let imported = 0;
         for (const r of rows) {
-            if (!r?.name)
+            const name = String(r?.name || r?.Name || '').trim();
+            if (!name)
                 continue;
-            await this.prisma.items.create({
-                data: {
-                    name: String(r.name).trim(),
-                    description: String(r.description || ''),
-                    image: r.image || 'def.png',
-                    category_id: r.category_id ? BigInt(r.category_id) : null,
-                    store_id: BigInt(r.store_id || 1),
-                    module_id: BigInt(r.module_id || body.module_id || 2),
-                    price: Number(r.price || 0),
-                    discount: Number(r.discount || 0),
-                    discount_type: r.discount_type || 'percent',
-                    stock: Number(r.stock ?? 100),
-                    status: Number(r.status ?? 1),
-                    created_at: now,
-                    updated_at: now,
-                },
-            });
-            imported++;
+            if (body.mode === 'update' && r.id && /^\d+$/.test(String(r.id))) {
+                await this.prisma.items.updateMany({
+                    where: { id: BigInt(r.id) },
+                    data: {
+                        name,
+                        description: String(r.description || ''),
+                        price: Number(r.price || 0),
+                        discount: Number(r.discount || 0),
+                        discount_type: r.discount_type || 'percent',
+                        stock: Number(r.stock ?? 100),
+                        status: Number(r.status ?? 1),
+                        updated_at: now,
+                    },
+                });
+                imported++;
+            }
+            else {
+                await this.prisma.items.create({
+                    data: {
+                        name,
+                        description: String(r.description || ''),
+                        image: r.image || 'def.png',
+                        category_id: r.category_id && /^\d+$/.test(String(r.category_id)) ? BigInt(r.category_id) : null,
+                        store_id: BigInt(r.store_id && /^\d+$/.test(String(r.store_id)) ? r.store_id : 1),
+                        module_id: BigInt(r.module_id && /^\d+$/.test(String(r.module_id)) ? r.module_id : body.module_id || 2),
+                        unit_id: r.unit_id && /^\d+$/.test(String(r.unit_id)) ? BigInt(r.unit_id) : null,
+                        price: Number(r.price || 0),
+                        discount: Number(r.discount || 0),
+                        discount_type: r.discount_type || 'percent',
+                        stock: Number(r.stock ?? 100),
+                        status: Number(r.status ?? 1),
+                        created_at: now,
+                        updated_at: now,
+                    },
+                });
+                imported++;
+            }
         }
-        return { message: `${imported} items imported successfully`, imported };
+        return { message: `${imported} items ${body.mode === 'update' ? 'updated' : 'imported'} successfully`, imported };
     }
     async toggleItemStatus(id, body) {
         const item = await this.prisma.items.update({
@@ -861,34 +1150,90 @@ let AdminPanelController = class AdminPanelController {
         return { message: 'Item status updated', item };
     }
     async deleteItem(id) {
-        await this.prisma.items.delete({ where: { id: BigInt(id) } });
+        const targetId = BigInt(id);
+        await this.prisma.translations.deleteMany({
+            where: { translationable_type: 'App\\Models\\Item', translationable_id: targetId },
+        });
+        await this.prisma.items.delete({ where: { id: targetId } });
         return { message: 'Item deleted successfully' };
     }
-    async listCategories(search, position, moduleId, status, page = '1', limit = '100') {
-        const take = Math.min(Number(limit) || 100, 500);
+    async listCategories(search, position, moduleId, status, fromDate, toDate, startId, endId, page = '1', limit = '100') {
+        const take = Math.min(Number(limit) || 100, 1000);
         const skip = (Math.max(Number(page) || 1, 1) - 1) * take;
         const where = {};
-        if (search)
-            where.name = { contains: search, mode: 'insensitive' };
+        if (search?.trim())
+            where.name = { contains: search.trim(), mode: 'insensitive' };
         if (position !== undefined && position !== '')
             where.position = Number(position);
-        if (moduleId)
+        if (moduleId && moduleId !== 'all' && /^\d+$/.test(moduleId))
             where.module_id = BigInt(moduleId);
         if (status !== undefined && status !== '')
             where.status = Number(status);
-        const [total, rows, parents] = await Promise.all([
+        if (fromDate || toDate) {
+            where.created_at = {};
+            if (fromDate)
+                where.created_at.gte = new Date(fromDate);
+            if (toDate) {
+                const end = new Date(toDate);
+                end.setHours(23, 59, 59, 999);
+                where.created_at.lte = end;
+            }
+        }
+        if (startId && /^\d+$/.test(startId)) {
+            where.id = { ...(where.id || {}), gte: BigInt(startId) };
+        }
+        if (endId && /^\d+$/.test(endId)) {
+            where.id = { ...(where.id || {}), lte: BigInt(endId) };
+        }
+        const [total, rows, parents, languages] = await Promise.all([
             this.prisma.categories.count({ where }),
-            this.prisma.categories.findMany({ where, take, skip, orderBy: { id: 'desc' } }),
+            this.prisma.categories.findMany({
+                where,
+                include: { modules: { select: { id: true, module_name: true } } },
+                take,
+                skip,
+                orderBy: [{ priority: 'desc' }, { id: 'desc' }],
+            }),
             this.prisma.categories.findMany({ where: { position: 0 }, select: { id: true, name: true } }),
+            this.getBannerLanguages(),
         ]);
         const parentMap = new Map(parents.map((p) => [Number(p.id), p.name]));
         const data = rows.map((c) => ({
             ...c,
-            parent_name: c.parent_id ? parentMap.get(c.parent_id) || `Cat #${c.parent_id}` : '-',
+            module_name: c.modules?.module_name || '',
+            parent_name: c.parent_id ? parentMap.get(c.parent_id) || 'Invalid Category' : '-',
         }));
-        return { total, page: Number(page) || 1, limit: take, data };
+        return { total, page: Number(page) || 1, limit: take, languages, data };
+    }
+    async getCategoryById(id) {
+        const cat = await this.prisma.categories.findUnique({ where: { id: BigInt(id) } });
+        if (!cat)
+            throw new common_1.NotFoundException('Category not found');
+        const [translations, languages] = await Promise.all([
+            this.prisma.translations.findMany({
+                where: {
+                    translationable_type: 'App\\Models\\Category',
+                    translationable_id: cat.id,
+                    key: 'name',
+                },
+            }),
+            this.getBannerLanguages(),
+        ]);
+        const transMap = {};
+        for (const t of translations) {
+            if (t.locale)
+                transMap[t.locale] = t.value || '';
+        }
+        return { data: { ...cat, translations: transMap }, languages };
     }
     async createCategory(body, file) {
+        const name = String(body.name ?? '').trim();
+        if (!name)
+            throw new common_1.BadRequestException('Default name is required!');
+        const position = Number(body.position || 0);
+        const parentId = position === 1 ? Number(body.parent_id || 0) : 0;
+        if (position === 1 && !parentId)
+            throw new common_1.BadRequestException('Please select a main category');
         const now = new Date();
         let imageName = body.image || 'def.png';
         if (file) {
@@ -900,33 +1245,147 @@ let AdminPanelController = class AdminPanelController {
         }
         const category = await this.prisma.categories.create({
             data: {
-                name: body.name,
+                name,
                 image: imageName,
-                parent_id: Number(body.parent_id || 0),
-                position: Number(body.position || 0),
+                parent_id: parentId,
+                position,
                 priority: Number(body.priority || 0),
                 module_id: BigInt(body.module_id || 2),
                 status: Number(body.status ?? 1),
                 featured: Number(body.featured ?? 0),
-                slug: (body.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+                slug: name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
                 created_at: now,
                 updated_at: now,
             },
         });
-        return { message: 'Category created successfully', category };
+        const translations = this.parseTranslationsPayload(body.translations);
+        for (const [locale, val] of Object.entries(translations)) {
+            const text = String(val ?? '').trim();
+            if (locale !== 'default' && text) {
+                await this.prisma.translations.create({
+                    data: {
+                        translationable_type: 'App\\Models\\Category',
+                        translationable_id: category.id,
+                        locale,
+                        key: 'name',
+                        value: text,
+                        created_at: now,
+                        updated_at: now,
+                    },
+                });
+            }
+        }
+        return { message: 'Category added successfully', category };
     }
-    async updateCategory(id, body) {
-        const category = await this.prisma.categories.update({
-            where: { id: BigInt(id) },
-            data: {
-                ...(body.name !== undefined ? { name: body.name } : {}),
-                ...(body.priority !== undefined ? { priority: Number(body.priority) } : {}),
-                ...(body.status !== undefined ? { status: Number(body.status) } : {}),
-                ...(body.featured !== undefined ? { featured: Number(body.featured) } : {}),
-                updated_at: new Date(),
-            },
-        });
+    async updateCategory(id, body, file) {
+        const now = new Date();
+        const data = { updated_at: now };
+        if (body.name !== undefined) {
+            const name = String(body.name).trim();
+            if (!name)
+                throw new common_1.BadRequestException('Default name is required!');
+            data.name = name;
+            data.slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+        }
+        if (body.priority !== undefined)
+            data.priority = Number(body.priority);
+        if (body.status !== undefined)
+            data.status = Number(body.status);
+        if (body.featured !== undefined)
+            data.featured = Number(body.featured);
+        if (body.parent_id !== undefined)
+            data.parent_id = Number(body.parent_id);
+        if (file) {
+            const ext = (0, path_1.extname)(file.originalname) || '.png';
+            const imageName = `${Date.now()}-${Math.round(Math.random() * 1e6)}${ext}`;
+            const dir = (0, path_1.join)(process.cwd(), 'uploads', 'category');
+            await (0, promises_1.mkdir)(dir, { recursive: true });
+            await (0, promises_1.writeFile)((0, path_1.join)(dir, imageName), file.buffer);
+            data.image = imageName;
+        }
+        const category = await this.prisma.categories.update({ where: { id: BigInt(id) }, data });
+        if (body.translations !== undefined) {
+            const translations = this.parseTranslationsPayload(body.translations);
+            for (const [locale, val] of Object.entries(translations)) {
+                if (locale === 'default')
+                    continue;
+                const text = String(val ?? '').trim();
+                const existing = await this.prisma.translations.findFirst({
+                    where: {
+                        translationable_type: 'App\\Models\\Category',
+                        translationable_id: category.id,
+                        locale,
+                        key: 'name',
+                    },
+                });
+                if (existing) {
+                    if (text)
+                        await this.prisma.translations.update({ where: { id: existing.id }, data: { value: text, updated_at: now } });
+                    else
+                        await this.prisma.translations.delete({ where: { id: existing.id } });
+                }
+                else if (text) {
+                    await this.prisma.translations.create({
+                        data: {
+                            translationable_type: 'App\\Models\\Category',
+                            translationable_id: category.id,
+                            locale,
+                            key: 'name',
+                            value: text,
+                            created_at: now,
+                            updated_at: now,
+                        },
+                    });
+                }
+            }
+        }
         return { message: 'Category updated successfully', category };
+    }
+    async bulkImportCategories(body) {
+        const rows = Array.isArray(body.rows) ? body.rows : [];
+        if (!rows.length)
+            throw new common_1.BadRequestException('No rows found to import');
+        const now = new Date();
+        const defaultMod = BigInt(body.module_id || 2);
+        let count = 0;
+        for (const r of rows) {
+            const name = String(r.name || r.Name || '').trim();
+            if (!name)
+                continue;
+            if (body.mode === 'update' && r.id && /^\d+$/.test(String(r.id))) {
+                await this.prisma.categories.updateMany({
+                    where: { id: BigInt(r.id) },
+                    data: {
+                        name,
+                        parent_id: Number(r.parent_id ?? 0),
+                        position: Number(r.position ?? 0),
+                        priority: Number(r.priority ?? 0),
+                        status: Number(r.status ?? 1),
+                        updated_at: now,
+                    },
+                });
+                count++;
+            }
+            else {
+                await this.prisma.categories.create({
+                    data: {
+                        name,
+                        image: String(r.image || 'def.png'),
+                        parent_id: Number(r.parent_id ?? 0),
+                        position: Number(r.position ?? 0),
+                        priority: Number(r.priority ?? 0),
+                        status: Number(r.status ?? 1),
+                        featured: Number(r.featured ?? 0),
+                        module_id: r.module_id && /^\d+$/.test(String(r.module_id)) ? BigInt(r.module_id) : defaultMod,
+                        slug: name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+                        created_at: now,
+                        updated_at: now,
+                    },
+                });
+                count++;
+            }
+        }
+        return { message: `${count} categories ${body.mode === 'update' ? 'updated' : 'imported'} successfully`, count };
     }
     async toggleCategoryStatus(id, body) {
         const category = await this.prisma.categories.update({
@@ -936,27 +1395,68 @@ let AdminPanelController = class AdminPanelController {
         return { message: 'Category status updated', category };
     }
     async deleteCategory(id) {
-        await this.prisma.categories.delete({ where: { id: BigInt(id) } });
+        const targetId = BigInt(id);
+        await this.prisma.translations.deleteMany({
+            where: { translationable_type: 'App\\Models\\Category', translationable_id: targetId },
+        });
+        await this.prisma.categories.delete({ where: { id: targetId } });
         return { message: 'Category deleted successfully' };
     }
-    async listBrands(search) {
-        const where = search ? { name: { contains: search, mode: 'insensitive' } } : {};
-        const [rows, counts] = await Promise.all([
-            this.prisma.brands.findMany({ where, orderBy: { name: 'asc' } }),
+    async listBrands(search, page = '1', limit = '25') {
+        const p = Math.max(1, Number(page) || 1);
+        const l = Math.min(200, Math.max(1, Number(limit) || 25));
+        const where = search?.trim()
+            ? { name: { contains: search.trim(), mode: 'insensitive' } }
+            : {};
+        const [total, rows, counts, languages] = await Promise.all([
+            this.prisma.brands.count({ where }),
+            this.prisma.brands.findMany({
+                where,
+                orderBy: { name: 'asc' },
+                skip: (p - 1) * l,
+                take: l,
+            }),
             this.prisma.ecommerce_item_details.groupBy({
                 by: ['brand_id'],
                 where: { brand_id: { not: null } },
                 _count: { brand_id: true },
             }),
+            this.getBannerLanguages(),
         ]);
         const countMap = new Map(counts.map((c) => [String(c.brand_id), c._count.brand_id]));
         const data = rows.map((b) => ({
             ...b,
             total_products: countMap.get(String(b.id)) ?? 0,
         }));
-        return { total: data.length, data };
+        return { total, page: p, limit: l, languages, data };
+    }
+    async getBrandById(id) {
+        const brand = await this.prisma.brands.findUnique({ where: { id: BigInt(id) } });
+        if (!brand)
+            throw new common_1.NotFoundException('Brand not found');
+        const [translations, languages] = await Promise.all([
+            this.prisma.translations.findMany({
+                where: {
+                    translationable_type: 'App\\Models\\Brand',
+                    translationable_id: brand.id,
+                    key: 'name',
+                },
+            }),
+            this.getBannerLanguages(),
+        ]);
+        const transMap = {};
+        for (const t of translations) {
+            if (t.locale)
+                transMap[t.locale] = t.value || '';
+        }
+        return { data: { ...brand, translations: transMap }, languages };
     }
     async quickCreateBrand(body, file) {
+        const name = String(body.name ?? '').trim();
+        if (!name)
+            throw new common_1.BadRequestException('Default name is required!');
+        if (name.length > 191)
+            throw new common_1.BadRequestException('Name must not exceed 191 characters');
         const now = new Date();
         let imageName = 'def.png';
         if (file) {
@@ -968,22 +1468,43 @@ let AdminPanelController = class AdminPanelController {
         }
         const brand = await this.prisma.brands.create({
             data: {
-                name: body.name,
-                slug: (body.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+                name,
+                slug: name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
                 image: imageName,
                 status: 1,
                 created_at: now,
                 updated_at: now,
             },
         });
-        return { message: 'Brand created', brand };
+        const translations = this.parseTranslationsPayload(body.translations);
+        for (const [locale, val] of Object.entries(translations)) {
+            const text = String(val ?? '').trim();
+            if (locale !== 'default' && text) {
+                await this.prisma.translations.create({
+                    data: {
+                        translationable_type: 'App\\Models\\Brand',
+                        translationable_id: brand.id,
+                        locale,
+                        key: 'name',
+                        value: text,
+                        created_at: now,
+                        updated_at: now,
+                    },
+                });
+            }
+        }
+        return { message: 'Brand added successfully', brand };
     }
     async updateBrand(id, body, file) {
-        const data = { updated_at: new Date() };
-        if (body.name !== undefined) {
-            data.name = body.name;
-            data.slug = String(body.name).toLowerCase().replace(/[^a-z0-9]+/g, '-');
-        }
+        const name = String(body.name ?? '').trim();
+        if (!name)
+            throw new common_1.BadRequestException('Default name is required!');
+        const now = new Date();
+        const data = {
+            name,
+            slug: name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+            updated_at: now,
+        };
         if (file) {
             const ext = (0, path_1.extname)(file.originalname) || '.png';
             const imageName = `${Date.now()}-${Math.round(Math.random() * 1e6)}${ext}`;
@@ -993,30 +1514,158 @@ let AdminPanelController = class AdminPanelController {
             data.image = imageName;
         }
         const brand = await this.prisma.brands.update({ where: { id: BigInt(id) }, data });
-        return { message: 'Brand updated', brand };
+        const translations = this.parseTranslationsPayload(body.translations);
+        for (const [locale, val] of Object.entries(translations)) {
+            if (locale === 'default')
+                continue;
+            const text = String(val ?? '').trim();
+            const existing = await this.prisma.translations.findFirst({
+                where: {
+                    translationable_type: 'App\\Models\\Brand',
+                    translationable_id: brand.id,
+                    locale,
+                    key: 'name',
+                },
+            });
+            if (existing) {
+                if (text)
+                    await this.prisma.translations.update({ where: { id: existing.id }, data: { value: text, updated_at: now } });
+                else
+                    await this.prisma.translations.delete({ where: { id: existing.id } });
+            }
+            else if (text) {
+                await this.prisma.translations.create({
+                    data: {
+                        translationable_type: 'App\\Models\\Brand',
+                        translationable_id: brand.id,
+                        locale,
+                        key: 'name',
+                        value: text,
+                        created_at: now,
+                        updated_at: now,
+                    },
+                });
+            }
+        }
+        return { message: 'Brand updated successfully', brand };
     }
-    async listAttributes(search) {
-        const where = search ? { name: { contains: search, mode: 'insensitive' } } : {};
-        const data = await this.prisma.attributes.findMany({ where, orderBy: { id: 'desc' } });
-        return { total: data.length, data };
+    async listAttributes(search, page = '1', limit = '25') {
+        const p = Math.max(1, Number(page) || 1);
+        const l = Math.min(1000, Math.max(1, Number(limit) || 25));
+        const where = search?.trim()
+            ? { name: { contains: search.trim(), mode: 'insensitive' } }
+            : {};
+        const [total, data, languages] = await Promise.all([
+            this.prisma.attributes.count({ where }),
+            this.prisma.attributes.findMany({
+                where,
+                orderBy: { name: 'asc' },
+                skip: (p - 1) * l,
+                take: l,
+            }),
+            this.getBannerLanguages(),
+        ]);
+        return { total, page: p, limit: l, languages, data };
+    }
+    async getAttributeById(id) {
+        const attr = await this.prisma.attributes.findUnique({ where: { id: BigInt(id) } });
+        if (!attr)
+            throw new common_1.NotFoundException('Attribute not found');
+        const [translations, languages] = await Promise.all([
+            this.prisma.translations.findMany({
+                where: {
+                    translationable_type: 'App\\Models\\Attribute',
+                    translationable_id: attr.id,
+                    key: 'name',
+                },
+            }),
+            this.getBannerLanguages(),
+        ]);
+        const transMap = {};
+        for (const t of translations) {
+            if (t.locale)
+                transMap[t.locale] = t.value || '';
+        }
+        return { data: { ...attr, translations: transMap }, languages };
     }
     async createAttribute(body) {
+        const name = String(body.name ?? '').trim();
+        if (!name)
+            throw new common_1.BadRequestException('Default name is required!');
         const now = new Date();
         const attribute = await this.prisma.attributes.create({
-            data: { name: body.name, created_at: now, updated_at: now },
+            data: { name, created_at: now, updated_at: now },
         });
-        return { message: 'Attribute created', attribute };
+        const translations = this.parseTranslationsPayload(body.translations);
+        for (const [locale, val] of Object.entries(translations)) {
+            const text = String(val ?? '').trim();
+            if (locale !== 'default' && text) {
+                await this.prisma.translations.create({
+                    data: {
+                        translationable_type: 'App\\Models\\Attribute',
+                        translationable_id: attribute.id,
+                        locale,
+                        key: 'name',
+                        value: text,
+                        created_at: now,
+                        updated_at: now,
+                    },
+                });
+            }
+        }
+        return { message: 'Attribute added successfully', attribute };
     }
     async updateAttribute(id, body) {
+        const name = String(body.name ?? '').trim();
+        if (!name)
+            throw new common_1.BadRequestException('Default name is required!');
+        const now = new Date();
         const attribute = await this.prisma.attributes.update({
             where: { id: BigInt(id) },
-            data: { name: body.name, updated_at: new Date() },
+            data: { name, updated_at: now },
         });
-        return { message: 'Attribute updated', attribute };
+        const translations = this.parseTranslationsPayload(body.translations);
+        for (const [locale, val] of Object.entries(translations)) {
+            if (locale === 'default')
+                continue;
+            const text = String(val ?? '').trim();
+            const existing = await this.prisma.translations.findFirst({
+                where: {
+                    translationable_type: 'App\\Models\\Attribute',
+                    translationable_id: attribute.id,
+                    locale,
+                    key: 'name',
+                },
+            });
+            if (existing) {
+                if (text)
+                    await this.prisma.translations.update({ where: { id: existing.id }, data: { value: text, updated_at: now } });
+                else
+                    await this.prisma.translations.delete({ where: { id: existing.id } });
+            }
+            else if (text) {
+                await this.prisma.translations.create({
+                    data: {
+                        translationable_type: 'App\\Models\\Attribute',
+                        translationable_id: attribute.id,
+                        locale,
+                        key: 'name',
+                        value: text,
+                        created_at: now,
+                        updated_at: now,
+                    },
+                });
+            }
+        }
+        return { message: 'Attribute updated successfully', attribute };
     }
     async deleteAttribute(id) {
-        await this.prisma.attributes.delete({ where: { id: BigInt(id) } });
-        return { message: 'Attribute deleted' };
+        const targetId = BigInt(id);
+        await this.prisma.translations.deleteMany({
+            where: { translationable_type: 'App\\Models\\Attribute', translationable_id: targetId },
+        });
+        await this.prisma.attributes.delete({ where: { id: targetId } });
+        return { message: 'Attribute deleted successfully' };
     }
     async listUnits(search) {
         const where = search ? { unit: { contains: search, mode: 'insensitive' } } : {};
@@ -1048,65 +1697,121 @@ let AdminPanelController = class AdminPanelController {
         });
         return { message: 'Brand status updated', brand };
     }
-    async listStores(search, zoneId, moduleId, tab, page = '1', limit = '25') {
-        const take = Math.min(Number(limit) || 25, 100);
+    async listStores(search, zoneId, moduleId, tab, fromDate, toDate, startId, endId, page = '1', limit = '25') {
+        const take = Math.min(Number(limit) || 25, 1000);
         const skip = (Math.max(Number(page) || 1, 1) - 1) * take;
-        const where = {};
-        if (search) {
+        const baseModWhere = {};
+        if (moduleId && moduleId !== 'all' && /^\d+$/.test(moduleId))
+            baseModWhere.module_id = BigInt(moduleId);
+        if (zoneId && zoneId !== 'all' && /^\d+$/.test(zoneId))
+            baseModWhere.zone_id = BigInt(zoneId);
+        const where = { ...baseModWhere };
+        if (search?.trim()) {
+            const q = search.trim();
             where.OR = [
-                { name: { contains: search, mode: 'insensitive' } },
-                { phone: { contains: search, mode: 'insensitive' } },
+                { name: { contains: q, mode: 'insensitive' } },
+                { phone: { contains: q, mode: 'insensitive' } },
+                { email: { contains: q, mode: 'insensitive' } },
+                ...(/^\d+$/.test(q) ? [{ id: BigInt(q) }] : []),
             ];
         }
-        if (zoneId && zoneId !== 'all')
-            where.zone_id = BigInt(zoneId);
-        if (moduleId)
-            where.module_id = BigInt(moduleId);
-        if (tab === 'pending')
-            where.status = 0;
-        else if (tab === 'denied')
-            where.active = 0;
-        else if (tab === 'recommended')
+        if (fromDate || toDate) {
+            where.created_at = {};
+            if (fromDate)
+                where.created_at.gte = new Date(fromDate);
+            if (toDate) {
+                const end = new Date(toDate);
+                end.setHours(23, 59, 59, 999);
+                where.created_at.lte = end;
+            }
+        }
+        if (startId && /^\d+$/.test(startId))
+            where.id = { ...(where.id || {}), gte: BigInt(startId) };
+        if (endId && /^\d+$/.test(endId))
+            where.id = { ...(where.id || {}), lte: BigInt(endId) };
+        if (tab === 'pending') {
+            const pendingVendors = await this.prisma.vendors.findMany({ where: { status: null }, select: { id: true } });
+            const pIds = pendingVendors.map((v) => v.id);
+            where.OR = [...(pIds.length ? [{ vendor_id: { in: pIds } }] : []), { status: 0, active: 1 }];
+        }
+        else if (tab === 'denied') {
+            const deniedVendors = await this.prisma.vendors.findMany({ where: { status: 0 }, select: { id: true } });
+            const dIds = deniedVendors.map((v) => v.id);
+            where.OR = [...(dIds.length ? [{ vendor_id: { in: dIds } }] : []), { active: 0 }];
+        }
+        else if (tab === 'recommended') {
             where.featured = 1;
+        }
         const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-        const [total, rows, allStores, activeStores, inactiveStores, newlyJoined, txCount, txAgg, withdrawAgg, zones, modules] = await Promise.all([
+        const [total, rows, allStores, activeStores, inactiveStores, newlyJoined, txCount, txAgg, withdrawAgg, zones, modules, languages,] = await Promise.all([
             this.prisma.stores.count({ where }),
             this.prisma.stores.findMany({ where, take, skip, orderBy: { id: 'desc' } }),
-            this.prisma.stores.count(),
-            this.prisma.stores.count({ where: { status: 1 } }),
-            this.prisma.stores.count({ where: { status: 0 } }),
-            this.prisma.stores.count({ where: { created_at: { gte: thirtyDaysAgo } } }),
+            this.prisma.stores.count({ where: baseModWhere }),
+            this.prisma.stores.count({ where: { ...baseModWhere, status: 1 } }),
+            this.prisma.stores.count({ where: { ...baseModWhere, status: 0 } }),
+            this.prisma.stores.count({ where: { ...baseModWhere, created_at: { gte: thirtyDaysAgo } } }),
             this.prisma.order_transactions.count(),
             this.prisma.order_transactions.aggregate({ _sum: { admin_commission: true } }),
             this.prisma.withdraw_requests.aggregate({ _sum: { amount: true } }),
             this.prisma.zones.findMany({ select: { id: true, name: true } }),
             this.prisma.modules.findMany({ select: { id: true, module_name: true } }),
+            this.getBannerLanguages(),
         ]);
         const vendorIds = [...new Set(rows.map((s) => s.vendor_id).filter(Boolean))];
         const storeIds = rows.map((s) => s.id);
         const [vendors, itemCounts] = await Promise.all([
-            vendorIds.length ? this.prisma.vendors.findMany({ where: { id: { in: vendorIds } }, select: { id: true, f_name: true, l_name: true, phone: true } }) : [],
-            storeIds.length ? this.prisma.items.groupBy({ by: ['store_id'], where: { store_id: { in: storeIds } }, _count: { store_id: true } }) : [],
+            vendorIds.length
+                ? this.prisma.vendors.findMany({
+                    where: { id: { in: vendorIds } },
+                    select: { id: true, f_name: true, l_name: true, phone: true, status: true },
+                })
+                : [],
+            storeIds.length
+                ? this.prisma.items.groupBy({
+                    by: ['store_id'],
+                    where: { store_id: { in: storeIds } },
+                    _count: { store_id: true },
+                })
+                : [],
         ]);
         const vendorMap = new Map(vendors.map((v) => [String(v.id), v]));
         const zoneMap = new Map(zones.map((z) => [String(z.id), z.name]));
         const modMap = new Map(modules.map((m) => [String(m.id), m.module_name]));
         const itemCountMap = new Map(itemCounts.map((ic) => [String(ic.store_id), ic._count.store_id]));
+        const computeStoreAvgRating = (ratingJson) => {
+            if (!ratingJson)
+                return 0;
+            try {
+                const parsed = JSON.parse(ratingJson);
+                if (Array.isArray(parsed) && parsed.length === 5) {
+                    const totalRatings = parsed.reduce((s, v) => s + Number(v || 0), 0);
+                    if (!totalRatings)
+                        return 0;
+                    const weighted = parsed.reduce((s, v, idx) => s + Number(v || 0) * (5 - idx), 0);
+                    return Number((weighted / totalRatings).toFixed(1));
+                }
+            }
+            catch { }
+            return 0;
+        };
         const data = rows.map((s) => {
             const v = vendorMap.get(String(s.vendor_id));
             return {
                 ...s,
                 owner_name: v ? `${v.f_name || ''} ${v.l_name || ''}`.trim() : 'Owner',
                 owner_phone: v?.phone || s.phone,
-                zone_name: s.zone_id ? zoneMap.get(String(s.zone_id)) || '-' : '-',
+                vendor_status: v ? v.status : null,
+                zone_name: s.zone_id ? zoneMap.get(String(s.zone_id)) || 'Zone deleted' : 'Zone deleted',
                 module_name: modMap.get(String(s.module_id)) || 'Food',
                 total_products: itemCountMap.get(String(s.id)) ?? 0,
+                avg_rating: computeStoreAvgRating(s.rating),
             };
         });
         return {
             total,
             page: Number(page) || 1,
             limit: take,
+            languages,
             stats: {
                 total_stores: allStores,
                 active_stores: activeStores,
@@ -1248,6 +1953,25 @@ let AdminPanelController = class AdminPanelController {
                 order_transactions: orderTxns,
                 transactions: withdraws,
                 disbursements,
+                ...(await (async () => {
+                    const [trans, langs] = await Promise.all([
+                        this.prisma.translations.findMany({
+                            where: { translationable_type: 'App\\Models\\Store', translationable_id: store.id },
+                        }),
+                        this.getBannerLanguages(),
+                    ]);
+                    const name_translations = {};
+                    const address_translations = {};
+                    for (const t of trans) {
+                        if (!t.locale)
+                            continue;
+                        if (t.key === 'name')
+                            name_translations[t.locale] = t.value || '';
+                        if (t.key === 'address')
+                            address_translations[t.locale] = t.value || '';
+                    }
+                    return { name_translations, address_translations, languages: langs };
+                })()),
             },
         };
     }
@@ -1294,12 +2018,30 @@ let AdminPanelController = class AdminPanelController {
         });
         return { message: 'Store settings updated', data: updated };
     }
-    async updateStore(id, b) {
+    async updateStore(id, b, files) {
         const storeId = BigInt(id);
         const existing = await this.prisma.stores.findUnique({ where: { id: storeId } });
         if (!existing)
-            return { error: 'Store not found' };
+            throw new common_1.NotFoundException('Store not found');
         const now = new Date();
+        let logoName = existing.logo;
+        let coverName = existing.cover_photo;
+        const logoFile = files?.logo?.[0];
+        const coverFile = files?.cover_photo?.[0];
+        if (logoFile) {
+            const ext = (0, path_1.extname)(logoFile.originalname) || '.png';
+            logoName = `${Date.now()}-${Math.round(Math.random() * 1e6)}${ext}`;
+            const dir = (0, path_1.join)(process.cwd(), 'uploads', 'store');
+            await (0, promises_1.mkdir)(dir, { recursive: true });
+            await (0, promises_1.writeFile)((0, path_1.join)(dir, logoName), logoFile.buffer);
+        }
+        if (coverFile) {
+            const ext = (0, path_1.extname)(coverFile.originalname) || '.png';
+            coverName = `${Date.now()}-${Math.round(Math.random() * 1e6)}${ext}`;
+            const dir = (0, path_1.join)(process.cwd(), 'uploads', 'store', 'cover');
+            await (0, promises_1.mkdir)(dir, { recursive: true });
+            await (0, promises_1.writeFile)((0, path_1.join)(dir, coverName), coverFile.buffer);
+        }
         const updatedStore = await this.prisma.stores.update({
             where: { id: storeId },
             data: {
@@ -1312,6 +2054,8 @@ let AdminPanelController = class AdminPanelController {
                 longitude: b.longitude !== undefined ? String(b.longitude) : existing.longitude,
                 phone: b.phone !== undefined && String(b.phone).trim() ? String(b.phone).trim() : existing.phone,
                 email: b.email !== undefined && String(b.email).trim() ? String(b.email).trim() : existing.email,
+                logo: logoName,
+                cover_photo: coverName,
                 updated_at: now,
             },
         });
@@ -1326,7 +2070,6 @@ let AdminPanelController = class AdminPanelController {
             if (b.email !== undefined && String(b.email).trim())
                 vendorData.email = String(b.email).trim();
             if (b.password && String(b.password).length >= 6) {
-                const bcrypt = require('bcryptjs');
                 vendorData.password = await bcrypt.hash(String(b.password), 10);
             }
             await this.prisma.vendors.update({
@@ -1334,12 +2077,40 @@ let AdminPanelController = class AdminPanelController {
                 data: vendorData,
             });
         }
+        const syncTrans = async (key, raw) => {
+            if (raw === undefined)
+                return;
+            const map = this.parseTranslationsPayload(raw);
+            for (const [locale, val] of Object.entries(map)) {
+                if (locale === 'default')
+                    continue;
+                const text = String(val ?? '').trim();
+                const found = await this.prisma.translations.findFirst({
+                    where: { translationable_type: 'App\\Models\\Store', translationable_id: storeId, locale, key },
+                });
+                if (found) {
+                    if (text)
+                        await this.prisma.translations.update({ where: { id: found.id }, data: { value: text, updated_at: now } });
+                    else
+                        await this.prisma.translations.delete({ where: { id: found.id } });
+                }
+                else if (text) {
+                    await this.prisma.translations.create({
+                        data: { translationable_type: 'App\\Models\\Store', translationable_id: storeId, locale, key, value: text, created_at: now, updated_at: now },
+                    });
+                }
+            }
+        };
+        await Promise.all([
+            syncTrans('name', b.name_translations),
+            syncTrans('address', b.address_translations),
+        ]);
         return { message: 'Store updated successfully', data: updatedStore };
     }
-    async createStore(body) {
-        if (!body.name || !String(body.name).trim()) {
+    async createStore(body, files) {
+        const name = String(body.name ?? '').trim();
+        if (!name)
             throw new common_1.BadRequestException('Store name is required');
-        }
         const now = new Date();
         const phone = String(body.phone || '').trim() || `${Date.now()}`.slice(-10);
         const email = String(body.email || '').trim().toLowerCase() || `store_${Date.now()}@smartvyapaar.com`;
@@ -1354,10 +2125,28 @@ let AdminPanelController = class AdminPanelController {
         if (dupVendorEmail) {
             throw new common_1.ConflictException(`Email "${email}" is already registered with another store.`);
         }
+        let logoName = null;
+        let coverName = null;
+        const logoFile = files?.logo?.[0];
+        const coverFile = files?.cover_photo?.[0];
+        if (logoFile) {
+            const ext = (0, path_1.extname)(logoFile.originalname) || '.png';
+            logoName = `${Date.now()}-${Math.round(Math.random() * 1e6)}${ext}`;
+            const dir = (0, path_1.join)(process.cwd(), 'uploads', 'store');
+            await (0, promises_1.mkdir)(dir, { recursive: true });
+            await (0, promises_1.writeFile)((0, path_1.join)(dir, logoName), logoFile.buffer);
+        }
+        if (coverFile) {
+            const ext = (0, path_1.extname)(coverFile.originalname) || '.png';
+            coverName = `${Date.now()}-${Math.round(Math.random() * 1e6)}${ext}`;
+            const dir = (0, path_1.join)(process.cwd(), 'uploads', 'store', 'cover');
+            await (0, promises_1.mkdir)(dir, { recursive: true });
+            await (0, promises_1.writeFile)((0, path_1.join)(dir, coverName), coverFile.buffer);
+        }
         const hashedPassword = await bcrypt.hash(String(body.password || '12345678'), 10);
         const vendor = await this.prisma.vendors.create({
             data: {
-                f_name: String(body.f_name || body.name || 'Owner').trim(),
+                f_name: String(body.f_name || name || 'Owner').trim(),
                 l_name: String(body.l_name || '').trim(),
                 phone,
                 email,
@@ -1369,12 +2158,15 @@ let AdminPanelController = class AdminPanelController {
         });
         const store = await this.prisma.stores.create({
             data: {
-                name: String(body.name).trim(),
+                name,
+                slug: name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
                 phone,
                 email,
                 address: body.address || '',
-                latitude: body.latitude || '25.3176',
-                longitude: body.longitude || '82.9739',
+                logo: logoName,
+                cover_photo: coverName,
+                latitude: String(body.latitude || '25.3176'),
+                longitude: String(body.longitude || '82.9739'),
                 tax: Number(body.tax || 0),
                 delivery_time: body.delivery_time || '30-40 min',
                 zone_id: body.zone_id ? BigInt(body.zone_id) : BigInt(4),
@@ -1386,7 +2178,110 @@ let AdminPanelController = class AdminPanelController {
                 updated_at: now,
             },
         });
-        return { message: 'Store created successfully', store };
+        const nameTrans = this.parseTranslationsPayload(body.name_translations);
+        const addrTrans = this.parseTranslationsPayload(body.address_translations);
+        for (const [locale, val] of Object.entries(nameTrans)) {
+            const text = String(val ?? '').trim();
+            if (locale !== 'default' && text) {
+                await this.prisma.translations.create({
+                    data: { translationable_type: 'App\\Models\\Store', translationable_id: store.id, locale, key: 'name', value: text, created_at: now, updated_at: now },
+                });
+            }
+        }
+        for (const [locale, val] of Object.entries(addrTrans)) {
+            const text = String(val ?? '').trim();
+            if (locale !== 'default' && text) {
+                await this.prisma.translations.create({
+                    data: { translationable_type: 'App\\Models\\Store', translationable_id: store.id, locale, key: 'address', value: text, created_at: now, updated_at: now },
+                });
+            }
+        }
+        return { message: 'Store added successfully', store };
+    }
+    async updateStoreApplication(id, body) {
+        const store = await this.prisma.stores.findUnique({ where: { id: BigInt(id) } });
+        if (!store)
+            throw new common_1.NotFoundException('Store not found');
+        const approved = Number(body.status) === 1;
+        const now = new Date();
+        await this.prisma.stores.update({
+            where: { id: store.id },
+            data: { status: approved ? 1 : 0, active: approved ? 1 : 0, updated_at: now },
+        });
+        if (store.vendor_id) {
+            await this.prisma.vendors.update({
+                where: { id: store.vendor_id },
+                data: { status: approved ? 1 : 0, updated_at: now },
+            });
+        }
+        return { message: approved ? 'Store application approved' : 'Store application denied' };
+    }
+    async bulkImportStores(body) {
+        const rows = Array.isArray(body?.rows) ? body.rows : [];
+        if (!rows.length)
+            throw new common_1.BadRequestException('No rows found to import');
+        const now = new Date();
+        const defaultMod = BigInt(body.module_id || 2);
+        const defaultPass = await bcrypt.hash('12345678', 10);
+        let count = 0;
+        for (const r of rows) {
+            const name = String(r.name || r.Name || '').trim();
+            if (!name)
+                continue;
+            if (body.mode === 'update' && r.id && /^\d+$/.test(String(r.id))) {
+                await this.prisma.stores.updateMany({
+                    where: { id: BigInt(r.id) },
+                    data: {
+                        name,
+                        address: String(r.address || ''),
+                        delivery_time: String(r.delivery_time || '30-40 min'),
+                        status: Number(r.status ?? 1),
+                        updated_at: now,
+                    },
+                });
+                count++;
+            }
+            else {
+                const phone = String(r.phone || '').trim() || `${Date.now()}${count}`.slice(-10);
+                const email = String(r.email || '').trim().toLowerCase() || `store_${Date.now()}_${count}@smartvyapaar.com`;
+                const dup = await this.prisma.vendors.findFirst({ where: { OR: [{ phone }, { email }] } });
+                if (dup)
+                    continue;
+                const vendor = await this.prisma.vendors.create({
+                    data: {
+                        f_name: String(r.f_name || name).trim(),
+                        l_name: String(r.l_name || '').trim(),
+                        phone,
+                        email,
+                        password: defaultPass,
+                        status: 1,
+                        created_at: now,
+                        updated_at: now,
+                    },
+                });
+                await this.prisma.stores.create({
+                    data: {
+                        name,
+                        slug: name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+                        phone,
+                        email,
+                        address: String(r.address || ''),
+                        latitude: String(r.latitude || '25.3176'),
+                        longitude: String(r.longitude || '82.9739'),
+                        delivery_time: String(r.delivery_time || '30-40 min'),
+                        zone_id: r.zone_id && /^\d+$/.test(String(r.zone_id)) ? BigInt(r.zone_id) : BigInt(4),
+                        module_id: r.module_id && /^\d+$/.test(String(r.module_id)) ? BigInt(r.module_id) : defaultMod,
+                        vendor_id: vendor.id,
+                        status: Number(r.status ?? 1),
+                        active: 1,
+                        created_at: now,
+                        updated_at: now,
+                    },
+                });
+                count++;
+            }
+        }
+        return { message: `${count} stores ${body.mode === 'update' ? 'updated' : 'imported'} successfully`, count };
     }
     async toggleStoreFeatured(id, body) {
         const store = await this.prisma.stores.update({
@@ -1394,6 +2289,191 @@ let AdminPanelController = class AdminPanelController {
             data: { featured: Number(body.featured), updated_at: new Date() },
         });
         return { message: 'Store featured updated', store };
+    }
+    calcStoreRatingObj(ratingJson) {
+        if (!ratingJson)
+            return { rating: 0, total: 0 };
+        try {
+            const parsed = JSON.parse(ratingJson);
+            if (Array.isArray(parsed) && parsed.length === 5) {
+                const total = parsed.reduce((s, v) => s + Number(v || 0), 0);
+                if (!total)
+                    return { rating: 0, total: 0 };
+                const weighted = parsed.reduce((s, v, idx) => s + Number(v || 0) * (5 - idx), 0);
+                return { rating: Number((weighted / total).toFixed(1)), total };
+            }
+        }
+        catch { }
+        return { rating: 0, total: 0 };
+    }
+    async listRecommendedStores(moduleId, search, page = '1', limit = '25') {
+        const p = Math.max(1, Number(page) || 1);
+        const l = Math.min(100, Math.max(1, Number(limit) || 25));
+        const [configs, shuffleSetting] = await Promise.all([
+            this.prisma.store_configs.findMany({
+                where: { is_recommended_deleted: 0 },
+                select: { store_id: true, is_recommended: true },
+            }),
+            this.prisma.business_settings.findFirst({ where: { key: 'shuffle_recommended_store' } }),
+        ]);
+        const configMap = new Map(configs.map((c) => [String(c.store_id), c.is_recommended]));
+        const recStoreIds = configs.map((c) => c.store_id);
+        if (!recStoreIds.length) {
+            return {
+                total: 0,
+                page: p,
+                limit: l,
+                shuffle_recommended_store: shuffleSetting?.value === '1' ? 1 : 0,
+                data: [],
+            };
+        }
+        const where = { id: { in: recStoreIds } };
+        if (moduleId && moduleId !== 'all' && /^\d+$/.test(moduleId))
+            where.module_id = BigInt(moduleId);
+        if (search?.trim())
+            where.name = { contains: search.trim(), mode: 'insensitive' };
+        const [total, rows] = await Promise.all([
+            this.prisma.stores.count({ where }),
+            this.prisma.stores.findMany({ where, orderBy: { id: 'desc' }, skip: (p - 1) * l, take: l }),
+        ]);
+        const sIds = rows.map((s) => s.id);
+        const [itemCounts, orderCounts] = await Promise.all([
+            sIds.length
+                ? this.prisma.items.groupBy({ by: ['store_id'], where: { store_id: { in: sIds } }, _count: { store_id: true } })
+                : [],
+            sIds.length
+                ? this.prisma.orders.groupBy({ by: ['store_id'], where: { store_id: { in: sIds } }, _count: { store_id: true } })
+                : [],
+        ]);
+        const itemMap = new Map(itemCounts.map((x) => [String(x.store_id), x._count.store_id]));
+        const orderMap = new Map(orderCounts.map((x) => [String(x.store_id), x._count.store_id]));
+        const data = rows.map((s) => {
+            const rObj = this.calcStoreRatingObj(s.rating);
+            return {
+                ...s,
+                avg_rating: rObj.rating,
+                rating_total: rObj.total,
+                items_count: itemMap.get(String(s.id)) ?? 0,
+                orders_count: orderMap.get(String(s.id)) ?? s.order_count ?? 0,
+                is_recommended: configMap.get(String(s.id)) ?? 0,
+            };
+        });
+        return {
+            total,
+            page: p,
+            limit: l,
+            shuffle_recommended_store: shuffleSetting?.value === '1' ? 1 : 0,
+            data,
+        };
+    }
+    async searchStoresForRecommended(name = '', moduleId) {
+        const where = { status: 1 };
+        if (moduleId && moduleId !== 'all' && /^\d+$/.test(moduleId))
+            where.module_id = BigInt(moduleId);
+        if (name.trim())
+            where.name = { contains: name.trim(), mode: 'insensitive' };
+        const rows = await this.prisma.stores.findMany({
+            where,
+            select: { id: true, name: true, logo: true, address: true, rating: true, order_count: true },
+            orderBy: { name: 'asc' },
+            take: 25,
+        });
+        const sIds = rows.map((s) => s.id);
+        const [itemCounts, orderCounts] = await Promise.all([
+            sIds.length
+                ? this.prisma.items.groupBy({ by: ['store_id'], where: { store_id: { in: sIds } }, _count: { store_id: true } })
+                : [],
+            sIds.length
+                ? this.prisma.orders.groupBy({ by: ['store_id'], where: { store_id: { in: sIds } }, _count: { store_id: true } })
+                : [],
+        ]);
+        const itemMap = new Map(itemCounts.map((x) => [String(x.store_id), x._count.store_id]));
+        const orderMap = new Map(orderCounts.map((x) => [String(x.store_id), x._count.store_id]));
+        return {
+            data: rows.map((s) => {
+                const rObj = this.calcStoreRatingObj(s.rating);
+                return {
+                    ...s,
+                    avg_rating: rObj.rating,
+                    rating_total: rObj.total,
+                    items_count: itemMap.get(String(s.id)) ?? 0,
+                    orders_count: orderMap.get(String(s.id)) ?? s.order_count ?? 0,
+                };
+            }),
+        };
+    }
+    async addRecommendedStores(body) {
+        const ids = Array.isArray(body?.store_ids) ? body.store_ids.filter((x) => /^\d+$/.test(String(x))) : [];
+        if (!ids.length)
+            throw new common_1.BadRequestException('Please select at least one store');
+        const now = new Date();
+        for (const rawId of ids) {
+            const storeId = BigInt(rawId);
+            const existing = await this.prisma.store_configs.findFirst({ where: { store_id: storeId } });
+            if (existing) {
+                await this.prisma.store_configs.update({
+                    where: { id: existing.id },
+                    data: { is_recommended: 1, is_recommended_deleted: 0, updated_at: now },
+                });
+            }
+            else {
+                await this.prisma.store_configs.create({
+                    data: {
+                        store_id: storeId,
+                        is_recommended: 1,
+                        is_recommended_deleted: 0,
+                        created_at: now,
+                        updated_at: now,
+                    },
+                });
+            }
+        }
+        return { message: 'Recommended store added successfully' };
+    }
+    async toggleRecommendedStoreStatus(id, body) {
+        const storeId = BigInt(id);
+        const now = new Date();
+        const existing = await this.prisma.store_configs.findFirst({ where: { store_id: storeId } });
+        if (existing) {
+            await this.prisma.store_configs.update({
+                where: { id: existing.id },
+                data: { is_recommended: Number(body.status), updated_at: now },
+            });
+        }
+        else {
+            await this.prisma.store_configs.create({
+                data: {
+                    store_id: storeId,
+                    is_recommended: Number(body.status),
+                    is_recommended_deleted: 0,
+                    created_at: now,
+                    updated_at: now,
+                },
+            });
+        }
+        return { message: 'Recommended store status updated' };
+    }
+    async removeRecommendedStore(id) {
+        const storeId = BigInt(id);
+        await this.prisma.store_configs.updateMany({
+            where: { store_id: storeId },
+            data: { is_recommended: 0, is_recommended_deleted: 1, updated_at: new Date() },
+        });
+        return { message: 'Store removed from recommended list' };
+    }
+    async toggleRecommendedShuffle(body) {
+        const val = Number(body.status) ? '1' : '0';
+        const now = new Date();
+        const existing = await this.prisma.business_settings.findFirst({ where: { key: 'shuffle_recommended_store' } });
+        if (existing) {
+            await this.prisma.business_settings.update({ where: { id: existing.id }, data: { value: val, updated_at: now } });
+        }
+        else {
+            await this.prisma.business_settings.create({
+                data: { key: 'shuffle_recommended_store', value: val, created_at: now, updated_at: now },
+            });
+        }
+        return { message: 'Shuffle setting updated', shuffle_recommended_store: Number(val) };
     }
     async toggleStoreStatus(id, body) {
         const store = await this.prisma.stores.update({
@@ -1449,59 +2529,279 @@ let AdminPanelController = class AdminPanelController {
         });
         return { message: 'Customer status updated', user };
     }
-    async listCoupons(search, moduleId) {
-        const where = {};
-        if (moduleId && moduleId !== 'all' && /^\d+$/.test(moduleId))
+    async listCoupons(search, moduleId, page = '1', limit = '25') {
+        const p = Math.max(1, Number(page) || 1);
+        const l = Math.min(1000, Math.max(1, Number(limit) || 25));
+        const where = { created_by: 'admin' };
+        if (moduleId && moduleId !== 'all' && /^\d+$/.test(moduleId)) {
             where.module_id = BigInt(moduleId);
-        if (search) {
-            where.OR = [
-                { title: { contains: search, mode: 'insensitive' } },
-                { code: { contains: search, mode: 'insensitive' } },
-            ];
         }
-        const data = await this.prisma.coupons.findMany({ where, orderBy: { id: 'desc' } });
-        return { total: data.length, data };
+        if (search?.trim()) {
+            const terms = search.trim().split(/\s+/).filter(Boolean);
+            where.OR = terms.flatMap((t) => [
+                { title: { contains: t, mode: 'insensitive' } },
+                { code: { contains: t, mode: 'insensitive' } },
+            ]);
+        }
+        const [total, rows, languages] = await Promise.all([
+            this.prisma.coupons.count({ where }),
+            this.prisma.coupons.findMany({
+                where,
+                include: { modules: { select: { id: true, module_name: true } } },
+                orderBy: { id: 'desc' },
+                skip: (p - 1) * l,
+                take: l,
+            }),
+            this.getBannerLanguages(),
+        ]);
+        const data = rows.map((c) => ({
+            ...c,
+            min_purchase: Number(c.min_purchase || 0),
+            max_discount: Number(c.max_discount || 0),
+            discount: Number(c.discount || 0),
+            total_uses: Number(c.total_uses || 0),
+            module_name: c.modules?.module_name || '',
+        }));
+        return { total, page: p, limit: l, languages, data };
+    }
+    async getCouponById(id) {
+        const coupon = await this.prisma.coupons.findUnique({
+            where: { id: BigInt(id) },
+            include: { modules: { select: { id: true, module_name: true } } },
+        });
+        if (!coupon)
+            throw new common_1.NotFoundException('Coupon not found');
+        const [translations, languages] = await Promise.all([
+            this.prisma.translations.findMany({
+                where: {
+                    translationable_type: 'App\\Models\\Coupon',
+                    translationable_id: coupon.id,
+                    key: 'title',
+                },
+            }),
+            this.getBannerLanguages(),
+        ]);
+        const transMap = {};
+        for (const t of translations) {
+            if (t.locale)
+                transMap[t.locale] = t.value || '';
+        }
+        let dataArr = [];
+        try {
+            const parsed = JSON.parse(coupon.data || '""');
+            if (Array.isArray(parsed))
+                dataArr = parsed.map((x) => String(x));
+        }
+        catch { }
+        let customerIds = ['all'];
+        try {
+            const parsed = JSON.parse(coupon.customer_id || '["all"]');
+            if (Array.isArray(parsed) && parsed.length)
+                customerIds = parsed.map((x) => String(x));
+        }
+        catch { }
+        let linkedStore = null;
+        const storeIdStr = coupon.store_id ? String(coupon.store_id) : coupon.coupon_type === 'store_wise' ? dataArr[0] : '';
+        if (storeIdStr && /^\d+$/.test(storeIdStr)) {
+            const st = await this.prisma.stores.findUnique({
+                where: { id: BigInt(storeIdStr) },
+                select: { id: true, name: true, zone_id: true },
+            });
+            if (st) {
+                const z = st.zone_id
+                    ? await this.prisma.zones.findUnique({ where: { id: st.zone_id }, select: { name: true } })
+                    : null;
+                linkedStore = {
+                    ...st,
+                    zone_name: z?.name || '',
+                    text: z?.name ? `${st.name} (${z.name})` : st.name,
+                };
+            }
+        }
+        return {
+            data: {
+                ...coupon,
+                min_purchase: Number(coupon.min_purchase || 0),
+                max_discount: Number(coupon.max_discount || 0),
+                discount: Number(coupon.discount || 0),
+                total_uses: Number(coupon.total_uses || 0),
+                translations: transMap,
+                data_ids: dataArr,
+                customer_ids: customerIds,
+                linked_store: linkedStore,
+            },
+            languages,
+        };
+    }
+    normalizeCouponPayload(body, isUpdate = false) {
+        const title = String(body.title ?? '').trim();
+        if (!title)
+            throw new common_1.BadRequestException('Default title is required');
+        if (title.length > 191)
+            throw new common_1.BadRequestException('Title must not exceed 191 characters');
+        const code = String(body.code ?? '').trim();
+        if (!code)
+            throw new common_1.BadRequestException('Code is required');
+        if (code.length > 100)
+            throw new common_1.BadRequestException('Code must not exceed 100 characters');
+        const validTypes = ['zone_wise', 'store_wise', 'free_delivery', 'first_order', 'default'];
+        const couponType = String(body.coupon_type ?? '').trim();
+        if (!validTypes.includes(couponType)) {
+            throw new common_1.BadRequestException('Please select a valid coupon type');
+        }
+        if (!body.start_date || !body.expire_date) {
+            throw new common_1.BadRequestException('Start date and expire date are required');
+        }
+        const zoneIds = Array.isArray(body.zone_ids)
+            ? body.zone_ids.map((x) => String(x)).filter(Boolean)
+            : [];
+        const storeIds = Array.isArray(body.store_ids)
+            ? body.store_ids.map((x) => String(x)).filter(Boolean)
+            : body.store_id
+                ? [String(body.store_id)]
+                : [];
+        const customerIds = Array.isArray(body.customer_ids) && body.customer_ids.length
+            ? body.customer_ids.map((x) => String(x)).filter(Boolean)
+            : ['all'];
+        if (couponType === 'zone_wise' && !zoneIds.length) {
+            throw new common_1.BadRequestException('Zone is required when coupon type is zone wise');
+        }
+        if (couponType === 'store_wise' && !storeIds.length) {
+            throw new common_1.BadRequestException('Store is required when coupon type is store wise');
+        }
+        const isFreeDelivery = couponType === 'free_delivery';
+        const discountType = isFreeDelivery ? '' : String(body.discount_type || 'amount');
+        if (!isFreeDelivery && isUpdate && !discountType) {
+            throw new common_1.BadRequestException('Discount type is required');
+        }
+        const discount = isFreeDelivery ? 0 : Number(body.discount ?? 0);
+        if (!isFreeDelivery && (isNaN(discount) || discount <= 0)) {
+            throw new common_1.BadRequestException('Discount is required and must be greater than 0');
+        }
+        if (!isFreeDelivery && discountType === 'percent' && discount > 100) {
+            throw new common_1.BadRequestException('Percent discount cannot exceed 100');
+        }
+        const maxDiscount = isFreeDelivery || discountType === 'amount' ? 0 : Number(body.max_discount ?? 0);
+        const minPurchase = Number(body.min_purchase ?? 0);
+        const limitVal = couponType === 'first_order'
+            ? 1
+            : body.limit !== undefined && body.limit !== null && body.limit !== ''
+                ? Number(body.limit)
+                : null;
+        let dataVal = '';
+        if (couponType === 'zone_wise')
+            dataVal = zoneIds;
+        else if (couponType === 'store_wise')
+            dataVal = storeIds;
+        return {
+            title,
+            code,
+            coupon_type: couponType,
+            limit: limitVal,
+            start_date: new Date(body.start_date),
+            expire_date: new Date(body.expire_date),
+            min_purchase: isNaN(minPurchase) ? 0 : minPurchase,
+            max_discount: isNaN(maxDiscount) ? 0 : maxDiscount,
+            discount: isNaN(discount) ? 0 : discount,
+            discount_type: discountType,
+            data: JSON.stringify(dataVal),
+            customer_id: JSON.stringify(customerIds),
+            store_id: couponType === 'store_wise' && storeIds[0] && /^\d+$/.test(storeIds[0]) ? BigInt(storeIds[0]) : null,
+            module_id: BigInt(body.module_id || 2),
+        };
     }
     async createCoupon(body) {
+        const payload = this.normalizeCouponPayload(body, false);
+        const dup = await this.prisma.coupons.findFirst({ where: { code: payload.code } });
+        if (dup)
+            throw new common_1.ConflictException('The code has already been taken.');
         const now = new Date();
         const coupon = await this.prisma.coupons.create({
             data: {
-                title: body.title,
-                code: body.code,
-                coupon_type: body.coupon_type || 'default',
-                discount: Number(body.discount || 0),
-                discount_type: body.discount_type || 'percent',
-                min_purchase: Number(body.min_purchase || 0),
-                max_discount: Number(body.max_discount || 0),
-                limit: Number(body.limit || 1),
-                start_date: body.start_date ? new Date(body.start_date) : now,
-                expire_date: body.expire_date ? new Date(body.expire_date) : now,
-                module_id: BigInt(body.module_id || 1),
-                status: Number(body.status ?? 1),
+                ...payload,
+                status: 1,
                 created_by: 'admin',
+                total_uses: BigInt(0),
                 created_at: now,
                 updated_at: now,
             },
         });
-        return { message: 'Coupon created successfully', coupon };
+        const translations = this.parseTranslationsPayload(body.translations);
+        for (const [locale, val] of Object.entries(translations)) {
+            const text = String(val ?? '').trim();
+            if (locale !== 'default' && text) {
+                await this.prisma.translations.create({
+                    data: {
+                        translationable_type: 'App\\Models\\Coupon',
+                        translationable_id: coupon.id,
+                        locale,
+                        key: 'title',
+                        value: text,
+                        created_at: now,
+                        updated_at: now,
+                    },
+                });
+            }
+        }
+        return { message: 'Coupon added successfully', coupon };
     }
     async updateCoupon(id, body) {
+        const targetId = BigInt(id);
+        const existing = await this.prisma.coupons.findUnique({ where: { id: targetId } });
+        if (!existing)
+            throw new common_1.NotFoundException('Coupon not found');
+        const payload = this.normalizeCouponPayload(body, true);
+        const dup = await this.prisma.coupons.findFirst({
+            where: { code: payload.code, id: { not: targetId } },
+        });
+        if (dup)
+            throw new common_1.ConflictException('The code has already been taken.');
+        const now = new Date();
         const coupon = await this.prisma.coupons.update({
-            where: { id: BigInt(id) },
+            where: { id: targetId },
             data: {
-                ...(body.title !== undefined ? { title: body.title } : {}),
-                ...(body.code !== undefined ? { code: body.code } : {}),
-                ...(body.coupon_type !== undefined ? { coupon_type: body.coupon_type } : {}),
-                ...(body.discount !== undefined ? { discount: Number(body.discount) } : {}),
-                ...(body.discount_type !== undefined ? { discount_type: body.discount_type } : {}),
-                ...(body.min_purchase !== undefined ? { min_purchase: Number(body.min_purchase) } : {}),
-                ...(body.max_discount !== undefined ? { max_discount: Number(body.max_discount) } : {}),
-                ...(body.limit !== undefined ? { limit: Number(body.limit) } : {}),
-                ...(body.start_date ? { start_date: new Date(body.start_date) } : {}),
-                ...(body.expire_date ? { expire_date: new Date(body.expire_date) } : {}),
-                updated_at: new Date(),
+                ...payload,
+                updated_at: now,
             },
         });
+        const translations = this.parseTranslationsPayload(body.translations);
+        for (const [locale, val] of Object.entries(translations)) {
+            if (locale === 'default')
+                continue;
+            const text = String(val ?? '').trim();
+            const existingTrans = await this.prisma.translations.findFirst({
+                where: {
+                    translationable_type: 'App\\Models\\Coupon',
+                    translationable_id: coupon.id,
+                    locale,
+                    key: 'title',
+                },
+            });
+            if (existingTrans) {
+                if (text) {
+                    await this.prisma.translations.update({
+                        where: { id: existingTrans.id },
+                        data: { value: text, updated_at: now },
+                    });
+                }
+                else {
+                    await this.prisma.translations.delete({ where: { id: existingTrans.id } });
+                }
+            }
+            else if (text) {
+                await this.prisma.translations.create({
+                    data: {
+                        translationable_type: 'App\\Models\\Coupon',
+                        translationable_id: coupon.id,
+                        locale,
+                        key: 'title',
+                        value: text,
+                        created_at: now,
+                        updated_at: now,
+                    },
+                });
+            }
+        }
         return { message: 'Coupon updated successfully', coupon };
     }
     async toggleCouponStatus(id, body) {
@@ -1512,7 +2812,11 @@ let AdminPanelController = class AdminPanelController {
         return { message: 'Coupon status updated', coupon };
     }
     async deleteCoupon(id) {
-        await this.prisma.coupons.delete({ where: { id: BigInt(id) } });
+        const targetId = BigInt(id);
+        await this.prisma.translations.deleteMany({
+            where: { translationable_type: 'App\\Models\\Coupon', translationable_id: targetId },
+        });
+        await this.prisma.coupons.delete({ where: { id: targetId } });
         return { message: 'Coupon deleted successfully' };
     }
     async getBannerLanguages() {
@@ -1568,7 +2872,9 @@ let AdminPanelController = class AdminPanelController {
         return { total, page: p, limit: l, languages, data };
     }
     async getBannerStores(zoneId, moduleId, search) {
-        const where = { status: 1 };
+        const where = {
+            modules: { module_type: { not: 'rental' } },
+        };
         if (zoneId && zoneId !== 'all' && /^\d+$/.test(zoneId)) {
             where.zone_id = BigInt(zoneId);
         }
@@ -1581,10 +2887,27 @@ let AdminPanelController = class AdminPanelController {
         const stores = await this.prisma.stores.findMany({
             where,
             select: { id: true, name: true, zone_id: true, module_id: true, logo: true, email: true, phone: true },
-            orderBy: { name: 'asc' },
+            orderBy: { id: 'asc' },
             take: 200,
         });
-        return { data: stores };
+        const zoneIds = [...new Set(stores.map((s) => s.zone_id).filter((id) => id !== null))];
+        const zones = zoneIds.length
+            ? await this.prisma.zones.findMany({
+                where: { id: { in: zoneIds } },
+                select: { id: true, name: true },
+            })
+            : [];
+        const zoneMap = new Map(zones.map((z) => [String(z.id), z.name]));
+        return {
+            data: stores.map((s) => {
+                const zoneName = zoneMap.get(String(s.zone_id)) || '';
+                return {
+                    ...s,
+                    zone_name: zoneName,
+                    text: zoneName ? `${s.name} (${zoneName})` : s.name,
+                };
+            }),
+        };
     }
     async getBannerItems(zoneId, moduleId, search) {
         const where = { status: 1 };
@@ -2083,18 +3406,42 @@ __decorate([
     __metadata("design:returntype", Promise)
 ], AdminPanelController.prototype, "updateOrderItems", null);
 __decorate([
+    (0, common_1.Get)('get-store-data'),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", []),
+    __metadata("design:returntype", Promise)
+], AdminPanelController.prototype, "getStoreData", null);
+__decorate([
+    (0, common_1.Post)('mark-orders-checked'),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", []),
+    __metadata("design:returntype", Promise)
+], AdminPanelController.prototype, "markOrdersChecked", null);
+__decorate([
     (0, common_1.Get)('item/list'),
     __param(0, (0, common_1.Query)('search')),
     __param(1, (0, common_1.Query)('store_id')),
     __param(2, (0, common_1.Query)('category_id')),
-    __param(3, (0, common_1.Query)('module_id')),
-    __param(4, (0, common_1.Query)('low_stock')),
-    __param(5, (0, common_1.Query)('page')),
-    __param(6, (0, common_1.Query)('limit')),
+    __param(3, (0, common_1.Query)('sub_category_id')),
+    __param(4, (0, common_1.Query)('module_id')),
+    __param(5, (0, common_1.Query)('low_stock')),
+    __param(6, (0, common_1.Query)('from_date')),
+    __param(7, (0, common_1.Query)('to_date')),
+    __param(8, (0, common_1.Query)('start_id')),
+    __param(9, (0, common_1.Query)('end_id')),
+    __param(10, (0, common_1.Query)('page')),
+    __param(11, (0, common_1.Query)('limit')),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String, String, String, String, String, Object, Object]),
+    __metadata("design:paramtypes", [String, String, String, String, String, String, String, String, String, String, Object, Object]),
     __metadata("design:returntype", Promise)
 ], AdminPanelController.prototype, "listItems", null);
+__decorate([
+    (0, common_1.Get)('item/details/:id'),
+    __param(0, (0, common_1.Param)('id')),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String]),
+    __metadata("design:returntype", Promise)
+], AdminPanelController.prototype, "getItemDetails", null);
 __decorate([
     (0, common_1.Post)('item/store'),
     (0, common_1.UseInterceptors)((0, platform_express_1.FileInterceptor)('image')),
@@ -2106,10 +3453,12 @@ __decorate([
 ], AdminPanelController.prototype, "createItem", null);
 __decorate([
     (0, common_1.Put)('item/update/:id'),
+    (0, common_1.UseInterceptors)((0, platform_express_1.FileInterceptor)('image')),
     __param(0, (0, common_1.Param)('id')),
     __param(1, (0, common_1.Body)()),
+    __param(2, (0, common_1.UploadedFile)()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String, Object]),
+    __metadata("design:paramtypes", [String, Object, Object]),
     __metadata("design:returntype", Promise)
 ], AdminPanelController.prototype, "updateItem", null);
 __decorate([
@@ -2140,12 +3489,23 @@ __decorate([
     __param(1, (0, common_1.Query)('position')),
     __param(2, (0, common_1.Query)('module_id')),
     __param(3, (0, common_1.Query)('status')),
-    __param(4, (0, common_1.Query)('page')),
-    __param(5, (0, common_1.Query)('limit')),
+    __param(4, (0, common_1.Query)('from_date')),
+    __param(5, (0, common_1.Query)('to_date')),
+    __param(6, (0, common_1.Query)('start_id')),
+    __param(7, (0, common_1.Query)('end_id')),
+    __param(8, (0, common_1.Query)('page')),
+    __param(9, (0, common_1.Query)('limit')),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String, String, String, String, Object, Object]),
+    __metadata("design:paramtypes", [String, String, String, String, String, String, String, String, Object, Object]),
     __metadata("design:returntype", Promise)
 ], AdminPanelController.prototype, "listCategories", null);
+__decorate([
+    (0, common_1.Get)('category/edit/:id'),
+    __param(0, (0, common_1.Param)('id')),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String]),
+    __metadata("design:returntype", Promise)
+], AdminPanelController.prototype, "getCategoryById", null);
 __decorate([
     (0, common_1.Post)('category/store'),
     (0, common_1.UseInterceptors)((0, platform_express_1.FileInterceptor)('image')),
@@ -2157,12 +3517,21 @@ __decorate([
 ], AdminPanelController.prototype, "createCategory", null);
 __decorate([
     (0, common_1.Put)('category/update/:id'),
+    (0, common_1.UseInterceptors)((0, platform_express_1.FileInterceptor)('image')),
     __param(0, (0, common_1.Param)('id')),
     __param(1, (0, common_1.Body)()),
+    __param(2, (0, common_1.UploadedFile)()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String, Object]),
+    __metadata("design:paramtypes", [String, Object, Object]),
     __metadata("design:returntype", Promise)
 ], AdminPanelController.prototype, "updateCategory", null);
+__decorate([
+    (0, common_1.Post)('category/bulk-import'),
+    __param(0, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", Promise)
+], AdminPanelController.prototype, "bulkImportCategories", null);
 __decorate([
     (0, common_1.Patch)('category/status/:id'),
     __param(0, (0, common_1.Param)('id')),
@@ -2181,10 +3550,19 @@ __decorate([
 __decorate([
     (0, common_1.Get)('brand/list'),
     __param(0, (0, common_1.Query)('search')),
+    __param(1, (0, common_1.Query)('page')),
+    __param(2, (0, common_1.Query)('limit')),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, Object, Object]),
+    __metadata("design:returntype", Promise)
+], AdminPanelController.prototype, "listBrands", null);
+__decorate([
+    (0, common_1.Get)('brand/edit/:id'),
+    __param(0, (0, common_1.Param)('id')),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [String]),
     __metadata("design:returntype", Promise)
-], AdminPanelController.prototype, "listBrands", null);
+], AdminPanelController.prototype, "getBrandById", null);
 __decorate([
     (0, common_1.Post)('brand/quick-store'),
     (0, common_1.UseInterceptors)((0, platform_express_1.FileInterceptor)('image')),
@@ -2207,10 +3585,19 @@ __decorate([
 __decorate([
     (0, common_1.Get)('attribute/list'),
     __param(0, (0, common_1.Query)('search')),
+    __param(1, (0, common_1.Query)('page')),
+    __param(2, (0, common_1.Query)('limit')),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, Object, Object]),
+    __metadata("design:returntype", Promise)
+], AdminPanelController.prototype, "listAttributes", null);
+__decorate([
+    (0, common_1.Get)('attribute/edit/:id'),
+    __param(0, (0, common_1.Param)('id')),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [String]),
     __metadata("design:returntype", Promise)
-], AdminPanelController.prototype, "listAttributes", null);
+], AdminPanelController.prototype, "getAttributeById", null);
 __decorate([
     (0, common_1.Post)('attribute/store'),
     __param(0, (0, common_1.Body)()),
@@ -2276,10 +3663,14 @@ __decorate([
     __param(1, (0, common_1.Query)('zone_id')),
     __param(2, (0, common_1.Query)('module_id')),
     __param(3, (0, common_1.Query)('tab')),
-    __param(4, (0, common_1.Query)('page')),
-    __param(5, (0, common_1.Query)('limit')),
+    __param(4, (0, common_1.Query)('from_date')),
+    __param(5, (0, common_1.Query)('to_date')),
+    __param(6, (0, common_1.Query)('start_id')),
+    __param(7, (0, common_1.Query)('end_id')),
+    __param(8, (0, common_1.Query)('page')),
+    __param(9, (0, common_1.Query)('limit')),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String, String, String, String, Object, Object]),
+    __metadata("design:paramtypes", [String, String, String, String, String, String, String, String, Object, Object]),
     __metadata("design:returntype", Promise)
 ], AdminPanelController.prototype, "listStores", null);
 __decorate([
@@ -2307,19 +3698,44 @@ __decorate([
 ], AdminPanelController.prototype, "updateStoreSettings", null);
 __decorate([
     (0, common_1.Put)('store/update/:id'),
+    (0, common_1.UseInterceptors)((0, platform_express_1.FileFieldsInterceptor)([
+        { name: 'logo', maxCount: 1 },
+        { name: 'cover_photo', maxCount: 1 },
+    ])),
+    __param(0, (0, common_1.Param)('id')),
+    __param(1, (0, common_1.Body)()),
+    __param(2, (0, common_1.UploadedFiles)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, Object, Object]),
+    __metadata("design:returntype", Promise)
+], AdminPanelController.prototype, "updateStore", null);
+__decorate([
+    (0, common_1.Post)('store/store'),
+    (0, common_1.UseInterceptors)((0, platform_express_1.FileFieldsInterceptor)([
+        { name: 'logo', maxCount: 1 },
+        { name: 'cover_photo', maxCount: 1 },
+    ])),
+    __param(0, (0, common_1.Body)()),
+    __param(1, (0, common_1.UploadedFiles)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Object]),
+    __metadata("design:returntype", Promise)
+], AdminPanelController.prototype, "createStore", null);
+__decorate([
+    (0, common_1.Patch)('store/application/:id'),
     __param(0, (0, common_1.Param)('id')),
     __param(1, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [String, Object]),
     __metadata("design:returntype", Promise)
-], AdminPanelController.prototype, "updateStore", null);
+], AdminPanelController.prototype, "updateStoreApplication", null);
 __decorate([
-    (0, common_1.Post)('store/store'),
+    (0, common_1.Post)('store/bulk-import'),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [Object]),
     __metadata("design:returntype", Promise)
-], AdminPanelController.prototype, "createStore", null);
+], AdminPanelController.prototype, "bulkImportStores", null);
 __decorate([
     (0, common_1.Patch)('store/featured/:id'),
     __param(0, (0, common_1.Param)('id')),
@@ -2328,6 +3744,53 @@ __decorate([
     __metadata("design:paramtypes", [String, Object]),
     __metadata("design:returntype", Promise)
 ], AdminPanelController.prototype, "toggleStoreFeatured", null);
+__decorate([
+    (0, common_1.Get)('store/recommended-list'),
+    __param(0, (0, common_1.Query)('module_id')),
+    __param(1, (0, common_1.Query)('search')),
+    __param(2, (0, common_1.Query)('page')),
+    __param(3, (0, common_1.Query)('limit')),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, String, Object, Object]),
+    __metadata("design:returntype", Promise)
+], AdminPanelController.prototype, "listRecommendedStores", null);
+__decorate([
+    (0, common_1.Get)('store/recommended-search'),
+    __param(0, (0, common_1.Query)('name')),
+    __param(1, (0, common_1.Query)('module_id')),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, String]),
+    __metadata("design:returntype", Promise)
+], AdminPanelController.prototype, "searchStoresForRecommended", null);
+__decorate([
+    (0, common_1.Post)('store/recommended-add'),
+    __param(0, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", Promise)
+], AdminPanelController.prototype, "addRecommendedStores", null);
+__decorate([
+    (0, common_1.Patch)('store/recommended-status/:id'),
+    __param(0, (0, common_1.Param)('id')),
+    __param(1, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, Object]),
+    __metadata("design:returntype", Promise)
+], AdminPanelController.prototype, "toggleRecommendedStoreStatus", null);
+__decorate([
+    (0, common_1.Delete)('store/recommended-remove/:id'),
+    __param(0, (0, common_1.Param)('id')),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String]),
+    __metadata("design:returntype", Promise)
+], AdminPanelController.prototype, "removeRecommendedStore", null);
+__decorate([
+    (0, common_1.Patch)('store/recommended-shuffle'),
+    __param(0, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", Promise)
+], AdminPanelController.prototype, "toggleRecommendedShuffle", null);
 __decorate([
     (0, common_1.Patch)('store/status/:id'),
     __param(0, (0, common_1.Param)('id')),
@@ -2364,10 +3827,19 @@ __decorate([
     (0, common_1.Get)('coupon/list'),
     __param(0, (0, common_1.Query)('search')),
     __param(1, (0, common_1.Query)('module_id')),
+    __param(2, (0, common_1.Query)('page')),
+    __param(3, (0, common_1.Query)('limit')),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String, String]),
+    __metadata("design:paramtypes", [String, String, Object, Object]),
     __metadata("design:returntype", Promise)
 ], AdminPanelController.prototype, "listCoupons", null);
+__decorate([
+    (0, common_1.Get)('coupon/edit/:id'),
+    __param(0, (0, common_1.Param)('id')),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String]),
+    __metadata("design:returntype", Promise)
+], AdminPanelController.prototype, "getCouponById", null);
 __decorate([
     (0, common_1.Post)('coupon/store'),
     __param(0, (0, common_1.Body)()),

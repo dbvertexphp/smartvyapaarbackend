@@ -62,7 +62,9 @@ let AuthExtraV1Controller = class AuthExtraV1Controller {
         const prefix = 'SV';
         for (let i = 0; i < 10; i++) {
             const code = `${prefix}${Math.floor(100000 + Math.random() * 900000)}`;
-            const exists = await this.prisma.users.findFirst({ where: { ref_code: code } });
+            const exists = await this.prisma.users.findFirst({
+                where: { ref_code: code },
+            });
             if (!exists)
                 return code;
         }
@@ -78,7 +80,9 @@ let AuthExtraV1Controller = class AuthExtraV1Controller {
     }
     async getReferredUsers(body, res) {
         if (!body?.user_id) {
-            return res.status(403).json((0, api_v1_helpers_1.apiError)('user_id', 'The user id field is required.'));
+            return res
+                .status(403)
+                .json((0, api_v1_helpers_1.apiError)('user_id', 'The user id field is required.'));
         }
         const refUserId = BigInt(body.user_id);
         let rows = [];
@@ -107,10 +111,17 @@ let AuthExtraV1Controller = class AuthExtraV1Controller {
         });
     }
     async firebaseVerifyToken(body, res) {
-        if (!body?.session_info || !body?.phone || !body?.otp || !['manual', 'otp'].includes(body?.login_type)) {
-            return res.status(403).json((0, api_v1_helpers_1.apiError)('validation', 'session_info, phone, otp, and login_type (manual|otp) are required.'));
+        if (!body?.session_info ||
+            !body?.phone ||
+            !body?.otp ||
+            !['manual', 'otp'].includes(body?.login_type)) {
+            return res
+                .status(403)
+                .json((0, api_v1_helpers_1.apiError)('validation', 'session_info, phone, otp, and login_type (manual|otp) are required.'));
         }
-        const webKeyRow = await this.prisma.business_settings.findFirst({ where: { key: 'firebase_web_api_key' } });
+        const webKeyRow = await this.prisma.business_settings.findFirst({
+            where: { key: 'firebase_web_api_key' },
+        });
         const webApiKey = webKeyRow?.value || '';
         try {
             const fbRes = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signInWithPhoneNumber?key=${encodeURIComponent(webApiKey)}`, {
@@ -124,24 +135,34 @@ let AuthExtraV1Controller = class AuthExtraV1Controller {
             });
             const fbJson = await fbRes.json();
             if (fbJson?.error) {
-                return res.status(403).json((0, api_v1_helpers_1.apiError)('403', fbJson.error.message || 'Firebase verification failed'));
+                return res
+                    .status(403)
+                    .json((0, api_v1_helpers_1.apiError)('403', fbJson.error.message || 'Firebase verification failed'));
             }
         }
         catch (e) {
-            return res.status(403).json((0, api_v1_helpers_1.apiError)('403', e?.message || 'Firebase verification request failed'));
+            return res
+                .status(403)
+                .json((0, api_v1_helpers_1.apiError)('403', e?.message || 'Firebase verification request failed'));
         }
         const now = new Date();
-        let user = await this.prisma.users.findFirst({ where: { phone: body.phone } });
+        let user = await this.prisma.users.findFirst({
+            where: { phone: body.phone },
+        });
         if (user && body.login_type === 'manual') {
             if (user.is_phone_verified) {
-                return res.status(200).json({ message: 'Phone number is already verified' });
+                return res
+                    .status(200)
+                    .json({ message: 'Phone number is already verified' });
             }
             user = await this.prisma.users.update({
                 where: { id: user.id },
                 data: { is_phone_verified: 1, login_medium: 'otp', updated_at: now },
             });
             const isPersonalInfo = user.f_name ? 1 : 0;
-            const token = isPersonalInfo ? await this.tokenService.generateAccessToken(user) : null;
+            const token = isPersonalInfo
+                ? await this.tokenService.generateAccessToken(user)
+                : null;
             if (token && body.guest_id)
                 await this.mergeGuestCart(user.id, body.guest_id);
             return res.status(200).json({
@@ -161,7 +182,11 @@ let AuthExtraV1Controller = class AuthExtraV1Controller {
                     is_phone_verified: 1,
                     is_email_verified: 1,
                     is_personal_info: 1,
-                    is_exist_user: { id: Number(user.id), name: `${user.f_name || ''} ${user.l_name || ''}`.trim(), image: user.image },
+                    is_exist_user: {
+                        id: Number(user.id),
+                        name: `${user.f_name || ''} ${user.l_name || ''}`.trim(),
+                        image: user.image,
+                    },
                     login_type: 'otp',
                     email: user.email || null,
                 });
@@ -180,10 +205,15 @@ let AuthExtraV1Controller = class AuthExtraV1Controller {
                     },
                 });
                 const refCode = await this.generateRefCode(user.id);
-                user = await this.prisma.users.update({ where: { id: user.id }, data: { ref_code: refCode } });
+                user = await this.prisma.users.update({
+                    where: { id: user.id },
+                    data: { ref_code: refCode },
+                });
             }
             const isPersonalInfo = user.f_name ? 1 : 0;
-            const token = isPersonalInfo ? await this.tokenService.generateAccessToken(user) : null;
+            const token = isPersonalInfo
+                ? await this.tokenService.generateAccessToken(user)
+                : null;
             if (token && body.guest_id)
                 await this.mergeGuestCart(user.id, body.guest_id);
             return res.status(200).json({
@@ -200,16 +230,31 @@ let AuthExtraV1Controller = class AuthExtraV1Controller {
     }
     async customerLoginFromDrivemond(body, res) {
         if (!body?.phone || !body?.token || String(body.token).length < 6) {
-            return res.status(403).json((0, api_v1_helpers_1.apiError)('validation', 'phone and token (min 6 chars) are required.'));
+            return res
+                .status(403)
+                .json((0, api_v1_helpers_1.apiError)('validation', 'phone and token (min 6 chars) are required.'));
         }
         const extRows = await this.prisma.external_configurations.findMany({
-            where: { key: { in: ['activation_mode', 'drivemond_base_url', 'drivemond_token', 'system_self_token'] } },
+            where: {
+                key: {
+                    in: [
+                        'activation_mode',
+                        'drivemond_base_url',
+                        'drivemond_token',
+                        'system_self_token',
+                    ],
+                },
+            },
         });
         const extMap = Object.fromEntries(extRows.map((r) => [r.key, r.value]));
         if (extMap['activation_mode'] !== '1' || !extMap['drivemond_base_url']) {
-            return res.status(403).json((0, api_v1_helpers_1.apiError)('external_config_404', 'External configuration not found'));
+            return res
+                .status(403)
+                .json((0, api_v1_helpers_1.apiError)('external_config_404', 'External configuration not found'));
         }
-        let user = await this.prisma.users.findFirst({ where: { phone: body.phone } });
+        let user = await this.prisma.users.findFirst({
+            where: { phone: body.phone },
+        });
         if (!user) {
             try {
                 const resp = await fetch(`${extMap['drivemond_base_url']}/api/customer/get-data`, {
@@ -225,17 +270,25 @@ let AuthExtraV1Controller = class AuthExtraV1Controller {
                     }),
                 });
                 if (!resp.ok) {
-                    return res.status(403).json((0, api_v1_helpers_1.apiError)('drivemond_user_404', 'Drivemond user not found'));
+                    return res
+                        .status(403)
+                        .json((0, api_v1_helpers_1.apiError)('drivemond_user_404', 'Drivemond user not found'));
                 }
                 const json = await resp.json();
                 if (!json?.status) {
-                    return res.status(403).json((0, api_v1_helpers_1.apiError)('drivemond_external_configuration_402', 'Drivemond external authentication failed'));
+                    return res
+                        .status(403)
+                        .json((0, api_v1_helpers_1.apiError)('drivemond_external_configuration_402', 'Drivemond external authentication failed'));
                 }
                 const dm = json.data;
                 if (dm.email) {
-                    const emailDup = await this.prisma.users.findFirst({ where: { email: dm.email } });
+                    const emailDup = await this.prisma.users.findFirst({
+                        where: { email: dm.email },
+                    });
                     if (emailDup) {
-                        return res.status(403).json((0, api_v1_helpers_1.apiError)('email_unique_402', 'Email already exists, Please update mart email and switch'));
+                        return res
+                            .status(403)
+                            .json((0, api_v1_helpers_1.apiError)('email_unique_402', 'Email already exists, Please update mart email and switch'));
                     }
                 }
                 const now = new Date();
@@ -253,47 +306,73 @@ let AuthExtraV1Controller = class AuthExtraV1Controller {
                     },
                 });
                 const refCode = await this.generateRefCode(user.id);
-                user = await this.prisma.users.update({ where: { id: user.id }, data: { ref_code: refCode } });
+                user = await this.prisma.users.update({
+                    where: { id: user.id },
+                    data: { ref_code: refCode },
+                });
             }
             catch {
-                return res.status(403).json((0, api_v1_helpers_1.apiError)('drivemond_user_404', 'Drivemond user not found'));
+                return res
+                    .status(403)
+                    .json((0, api_v1_helpers_1.apiError)('drivemond_user_404', 'Drivemond user not found'));
             }
         }
         if (!user.status) {
-            return res.status(403).json((0, api_v1_helpers_1.apiError)('auth-003', 'Your account is blocked'));
+            return res
+                .status(403)
+                .json((0, api_v1_helpers_1.apiError)('auth-003', 'Your account is blocked'));
         }
         if (!user.ref_code) {
             const refCode = await this.generateRefCode(user.id);
-            await this.prisma.users.update({ where: { id: user.id }, data: { ref_code: refCode } });
+            await this.prisma.users.update({
+                where: { id: user.id },
+                data: { ref_code: refCode },
+            });
         }
         const token = await this.tokenService.generateAccessToken(user);
-        return res.status(200).json({ token, is_phone_verified: user.is_phone_verified });
+        return res
+            .status(200)
+            .json({ token, is_phone_verified: user.is_phone_verified });
     }
     async resetPasswordRequest(body, res) {
         if (!body?.phone) {
-            return res.status(403).json((0, api_v1_helpers_1.apiError)('phone', 'The phone field is required.'));
+            return res
+                .status(403)
+                .json((0, api_v1_helpers_1.apiError)('phone', 'The phone field is required.'));
         }
-        const customer = await this.prisma.users.findFirst({ where: { phone: body.phone } });
+        const customer = await this.prisma.users.findFirst({
+            where: { phone: body.phone },
+        });
         if (!customer) {
-            return res.status(404).json((0, api_v1_helpers_1.apiError)('not-found', 'Phone number not found!'));
+            return res
+                .status(404)
+                .json((0, api_v1_helpers_1.apiError)('not-found', 'Phone number not found!'));
         }
-        const fbSetting = await this.prisma.business_settings.findFirst({ where: { key: 'firebase_otp_verification' } });
+        const fbSetting = await this.prisma.business_settings.findFirst({
+            where: { key: 'firebase_otp_verification' },
+        });
         if (fbSetting?.value === '1') {
             return res.status(200).json({ message: 'OTP sent successfully' });
         }
         const now = new Date();
-        const existing = await this.prisma.$queryRaw `
+        const existing = await this.prisma
+            .$queryRaw `
       SELECT created_at FROM password_resets WHERE phone = ${customer.phone} LIMIT 1
     `;
         if (existing[0]?.created_at) {
             const diffSec = Math.floor((now.getTime() - new Date(existing[0].created_at).getTime()) / 1000);
             if (diffSec < 60) {
-                return res.status(405).json((0, api_v1_helpers_1.apiError)('otp', `Please try again after ${60 - diffSec} seconds`));
+                return res
+                    .status(405)
+                    .json((0, api_v1_helpers_1.apiError)('otp', `Please try again after ${60 - diffSec} seconds`));
             }
         }
         const isTest = process.env.APP_MODE === 'test';
-        const token = isTest ? '123456' : String(Math.floor(100000 + Math.random() * 900000));
-        await this.prisma.$executeRaw `DELETE FROM password_resets WHERE phone = ${customer.phone}`;
+        const token = isTest
+            ? '123456'
+            : String(Math.floor(100000 + Math.random() * 900000));
+        await this.prisma
+            .$executeRaw `DELETE FROM password_resets WHERE phone = ${customer.phone}`;
         await this.prisma.$executeRaw `
       INSERT INTO password_resets (email, token, created_at, phone, otp_hit_count, is_temp_blocked)
       VALUES (${customer.email || ''}, ${token}, ${now}, ${customer.phone}, 0, 0)
@@ -323,11 +402,17 @@ let AuthExtraV1Controller = class AuthExtraV1Controller {
     }
     async verifyToken(body, res) {
         if (!body?.phone || !body?.reset_token) {
-            return res.status(403).json((0, api_v1_helpers_1.apiError)('validation', 'phone and reset_token are required.'));
+            return res
+                .status(403)
+                .json((0, api_v1_helpers_1.apiError)('validation', 'phone and reset_token are required.'));
         }
-        const user = await this.prisma.users.findFirst({ where: { phone: body.phone } });
+        const user = await this.prisma.users.findFirst({
+            where: { phone: body.phone },
+        });
         if (!user) {
-            return res.status(404).json((0, api_v1_helpers_1.apiError)('not-found', 'Phone number not found!'));
+            return res
+                .status(404)
+                .json((0, api_v1_helpers_1.apiError)('not-found', 'Phone number not found!'));
         }
         if (process.env.APP_MODE === 'test') {
             if (String(body.reset_token) === '123456') {
@@ -351,14 +436,18 @@ let AuthExtraV1Controller = class AuthExtraV1Controller {
             if (row.temp_block_time) {
                 const diff = Math.floor((now.getTime() - new Date(row.temp_block_time).getTime()) / 1000);
                 if (diff <= 600) {
-                    return res.status(405).json((0, api_v1_helpers_1.apiError)('otp_block_time', `Please try again after ${600 - diff} seconds`));
+                    return res
+                        .status(405)
+                        .json((0, api_v1_helpers_1.apiError)('otp_block_time', `Please try again after ${600 - diff} seconds`));
                 }
             }
             if (Number(row.otp_hit_count || 0) >= 5 && row.is_temp_blocked === 0) {
                 await this.prisma.$executeRaw `
           UPDATE password_resets SET is_temp_blocked = 1, temp_block_time = ${now} WHERE phone = ${user.phone}
         `;
-                return res.status(405).json((0, api_v1_helpers_1.apiError)('otp_temp_blocked', 'Too many attempts'));
+                return res
+                    .status(405)
+                    .json((0, api_v1_helpers_1.apiError)('otp_temp_blocked', 'Too many attempts'));
             }
             await this.prisma.$executeRaw `
         UPDATE password_resets SET otp_hit_count = COALESCE(otp_hit_count, 0) + 1 WHERE phone = ${user.phone}
@@ -367,18 +456,31 @@ let AuthExtraV1Controller = class AuthExtraV1Controller {
         return res.status(400).json((0, api_v1_helpers_1.apiError)('invalid', 'Invalid OTP.'));
     }
     async resetPasswordSubmit(body, res) {
-        if (!body?.phone || !body?.reset_token || !body?.password || !body?.confirm_password) {
-            return res.status(403).json((0, api_v1_helpers_1.apiError)('validation', 'phone, reset_token, password, and confirm_password are required.'));
+        if (!body?.phone ||
+            !body?.reset_token ||
+            !body?.password ||
+            !body?.confirm_password) {
+            return res
+                .status(403)
+                .json((0, api_v1_helpers_1.apiError)('validation', 'phone, reset_token, password, and confirm_password are required.'));
         }
         if (String(body.password).length < 8) {
-            return res.status(403).json((0, api_v1_helpers_1.apiError)('password', 'Password must be at least 8 characters.'));
+            return res
+                .status(403)
+                .json((0, api_v1_helpers_1.apiError)('password', 'Password must be at least 8 characters.'));
         }
         if (body.password !== body.confirm_password) {
-            return res.status(401).json((0, api_v1_helpers_1.apiError)('mismatch', 'Password did not match!'));
+            return res
+                .status(401)
+                .json((0, api_v1_helpers_1.apiError)('mismatch', 'Password did not match!'));
         }
-        const user = await this.prisma.users.findFirst({ where: { phone: body.phone } });
+        const user = await this.prisma.users.findFirst({
+            where: { phone: body.phone },
+        });
         if (!user) {
-            return res.status(403).json((0, api_v1_helpers_1.apiError)('phone', 'The selected phone is invalid.'));
+            return res
+                .status(403)
+                .json((0, api_v1_helpers_1.apiError)('phone', 'The selected phone is invalid.'));
         }
         const isTestMatch = process.env.APP_MODE === 'test' && String(body.reset_token) === '123456';
         if (!isTestMatch) {
@@ -388,7 +490,8 @@ let AuthExtraV1Controller = class AuthExtraV1Controller {
             if (!matched.length) {
                 return res.status(400).json((0, api_v1_helpers_1.apiError)('invalid', 'Invalid OTP'));
             }
-            await this.prisma.$executeRaw `DELETE FROM password_resets WHERE phone = ${user.phone}`;
+            await this.prisma
+                .$executeRaw `DELETE FROM password_resets WHERE phone = ${user.phone}`;
         }
         const hashed = await bcrypt.hash(String(body.confirm_password), 10);
         await this.prisma.users.update({
@@ -399,9 +502,13 @@ let AuthExtraV1Controller = class AuthExtraV1Controller {
     }
     async firebaseResetPassword(body, res) {
         if (!body?.sessionInfo || !body?.phoneNumber || !body?.code) {
-            return res.status(403).json((0, api_v1_helpers_1.apiError)('validation', 'sessionInfo, phoneNumber, and code are required.'));
+            return res
+                .status(403)
+                .json((0, api_v1_helpers_1.apiError)('validation', 'sessionInfo, phoneNumber, and code are required.'));
         }
-        const webKeyRow = await this.prisma.business_settings.findFirst({ where: { key: 'firebase_web_api_key' } });
+        const webKeyRow = await this.prisma.business_settings.findFirst({
+            where: { key: 'firebase_web_api_key' },
+        });
         try {
             const fbRes = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signInWithPhoneNumber?key=${encodeURIComponent(webKeyRow?.value || '')}`, {
                 method: 'POST',
@@ -414,18 +521,25 @@ let AuthExtraV1Controller = class AuthExtraV1Controller {
             });
             const fbJson = await fbRes.json();
             if (fbJson?.error) {
-                return res.status(403).json((0, api_v1_helpers_1.apiError)('403', fbJson.error.message || 'Firebase verification failed'));
+                return res
+                    .status(403)
+                    .json((0, api_v1_helpers_1.apiError)('403', fbJson.error.message || 'Firebase verification failed'));
             }
         }
         catch (e) {
-            return res.status(403).json((0, api_v1_helpers_1.apiError)('403', e?.message || 'Firebase verification failed'));
+            return res
+                .status(403)
+                .json((0, api_v1_helpers_1.apiError)('403', e?.message || 'Firebase verification failed'));
         }
-        const user = await this.prisma.users.findFirst({ where: { phone: body.phoneNumber } });
+        const user = await this.prisma.users.findFirst({
+            where: { phone: body.phoneNumber },
+        });
         if (!user)
             return res.status(404).json({ message: 'Not found' });
         const now = new Date();
         if (Number(body.is_reset_token) === 1) {
-            await this.prisma.$executeRaw `DELETE FROM password_resets WHERE phone = ${user.phone}`;
+            await this.prisma
+                .$executeRaw `DELETE FROM password_resets WHERE phone = ${user.phone}`;
             await this.prisma.$executeRaw `
         INSERT INTO password_resets (email, token, created_at, phone, otp_hit_count, is_temp_blocked)
         VALUES (${user.email || ''}, ${String(body.code)}, ${now}, ${user.phone}, 0, 0)
@@ -433,10 +547,17 @@ let AuthExtraV1Controller = class AuthExtraV1Controller {
             return res.status(200).json({ message: 'OTP found, you can proceed' });
         }
         if (user.is_phone_verified) {
-            return res.status(200).json({ message: 'Phone number is already verified' });
+            return res
+                .status(200)
+                .json({ message: 'Phone number is already verified' });
         }
-        await this.prisma.users.update({ where: { id: user.id }, data: { is_phone_verified: 1, updated_at: now } });
-        return res.status(200).json({ message: 'Phone number verified successfully', otp: 'inactive' });
+        await this.prisma.users.update({
+            where: { id: user.id },
+            data: { is_phone_verified: 1, updated_at: now },
+        });
+        return res
+            .status(200)
+            .json({ message: 'Phone number verified successfully', otp: 'inactive' });
     }
     async verifySocialProvider(medium, token, uniqueId, idToken) {
         if (medium === 'google') {
@@ -458,13 +579,19 @@ let AuthExtraV1Controller = class AuthExtraV1Controller {
         return null;
     }
     async socialLogin(body, res) {
-        if (!body?.token || !body?.unique_id || !['google', 'facebook', 'apple'].includes(body?.medium)) {
-            return res.status(403).json((0, api_v1_helpers_1.apiError)('validation', 'token, unique_id, and medium (google|facebook|apple) are required.'));
+        if (!body?.token ||
+            !body?.unique_id ||
+            !['google', 'facebook', 'apple'].includes(body?.medium)) {
+            return res
+                .status(403)
+                .json((0, api_v1_helpers_1.apiError)('validation', 'token, unique_id, and medium (google|facebook|apple) are required.'));
         }
         let data = {};
         try {
             if (body.medium === 'apple') {
-                const userByTemp = await this.prisma.users.findFirst({ where: { temp_token: body.unique_id } });
+                const userByTemp = await this.prisma.users.findFirst({
+                    where: { temp_token: body.unique_id },
+                });
                 data = { email: body.email || userByTemp?.email };
             }
             else {
@@ -472,7 +599,9 @@ let AuthExtraV1Controller = class AuthExtraV1Controller {
             }
         }
         catch (e) {
-            return res.status(403).json({ error: 'wrong credential.', message: e?.message });
+            return res
+                .status(403)
+                .json({ error: 'wrong credential.', message: e?.message });
         }
         const email = data?.email || body.email;
         if (!email)
@@ -482,11 +611,16 @@ let AuthExtraV1Controller = class AuthExtraV1Controller {
             return res.status(200).json({ token: null, is_phone_verified: 0 });
         }
         if (!user.status) {
-            return res.status(403).json((0, api_v1_helpers_1.apiError)('auth-003', 'Your account is blocked'));
+            return res
+                .status(403)
+                .json((0, api_v1_helpers_1.apiError)('auth-003', 'Your account is blocked'));
         }
         if (!user.ref_code) {
             const refCode = await this.generateRefCode(user.id);
-            await this.prisma.users.update({ where: { id: user.id }, data: { ref_code: refCode } });
+            await this.prisma.users.update({
+                where: { id: user.id },
+                data: { ref_code: refCode },
+            });
         }
         const jwt = await this.tokenService.generateAccessToken(user);
         return res.status(200).json({
@@ -496,43 +630,67 @@ let AuthExtraV1Controller = class AuthExtraV1Controller {
         });
     }
     async socialRegister(body, res) {
-        if (!body?.token || !body?.unique_id || !body?.phone || !['google', 'facebook', 'apple'].includes(body?.medium)) {
-            return res.status(403).json((0, api_v1_helpers_1.apiError)('validation', 'token, unique_id, phone, and medium are required.'));
+        if (!body?.token ||
+            !body?.unique_id ||
+            !body?.phone ||
+            !['google', 'facebook', 'apple'].includes(body?.medium)) {
+            return res
+                .status(403)
+                .json((0, api_v1_helpers_1.apiError)('validation', 'token, unique_id, phone, and medium are required.'));
         }
-        const phoneDup = await this.prisma.users.findFirst({ where: { phone: body.phone } });
+        const phoneDup = await this.prisma.users.findFirst({
+            where: { phone: body.phone },
+        });
         if (phoneDup) {
-            return res.status(403).json((0, api_v1_helpers_1.apiError)('phone', 'The phone has already been taken.'));
+            return res
+                .status(403)
+                .json((0, api_v1_helpers_1.apiError)('phone', 'The phone has already been taken.'));
         }
         let data = {};
         try {
             if (body.medium === 'apple') {
-                const existing = await this.prisma.users.findFirst({ where: { temp_token: body.unique_id } });
-                data = { email: existing?.email || body.email, name: body.email?.split('@')[0] || 'User' };
+                const existing = await this.prisma.users.findFirst({
+                    where: { temp_token: body.unique_id },
+                });
+                data = {
+                    email: existing?.email || body.email,
+                    name: body.email?.split('@')[0] || 'User',
+                };
             }
             else {
                 data = await this.verifySocialProvider(body.medium, body.token, body.unique_id, body.id_token === true);
             }
         }
         catch (e) {
-            return res.status(403).json({ error: 'wrong credential.', message: e?.message });
+            return res
+                .status(403)
+                .json({ error: 'wrong credential.', message: e?.message });
         }
         const email = data?.email || body.email;
         if (email) {
             const emailDup = await this.prisma.users.findFirst({ where: { email } });
             if (emailDup) {
-                return res.status(403).json((0, api_v1_helpers_1.apiError)('auth-004', 'Email already exists'));
+                return res
+                    .status(403)
+                    .json((0, api_v1_helpers_1.apiError)('auth-004', 'Email already exists'));
             }
         }
-        const parts = String(data?.name || email?.split('@')[0] || 'User').trim().split(/\s+/);
+        const parts = String(data?.name || email?.split('@')[0] || 'User')
+            .trim()
+            .split(/\s+/);
         const fName = parts.length > 1 ? parts.slice(0, -1).join(' ') : parts[0];
         const lName = parts.length > 1 ? parts[parts.length - 1] : '';
         const pk = String(data?.id || data?.kid || data?.sub || body.unique_id);
         const now = new Date();
         let refBy = null;
         if (body.ref_code) {
-            const refUser = await this.prisma.users.findFirst({ where: { ref_code: body.ref_code } });
+            const refUser = await this.prisma.users.findFirst({
+                where: { ref_code: body.ref_code },
+            });
             if (!refUser)
-                return res.status(405).json((0, api_v1_helpers_1.apiError)('ref_code', 'Referrer code not found'));
+                return res
+                    .status(405)
+                    .json((0, api_v1_helpers_1.apiError)('ref_code', 'Referrer code not found'));
             refBy = refUser.id;
         }
         const user = await this.prisma.users.create({
@@ -551,9 +709,14 @@ let AuthExtraV1Controller = class AuthExtraV1Controller {
             },
         });
         const refCode = await this.generateRefCode(user.id);
-        await this.prisma.users.update({ where: { id: user.id }, data: { ref_code: refCode } });
+        await this.prisma.users.update({
+            where: { id: user.id },
+            data: { ref_code: refCode },
+        });
         const jwt = await this.tokenService.generateAccessToken(user);
-        return res.status(200).json({ token: jwt, is_phone_verified: user.is_phone_verified });
+        return res
+            .status(200)
+            .json({ token: jwt, is_phone_verified: user.is_phone_verified });
     }
 };
 exports.AuthExtraV1Controller = AuthExtraV1Controller;

@@ -127,8 +127,8 @@ export declare class AdminExtrasController {
             vendor_id: bigint | null;
             delivery_man_id: bigint | null;
             approved: number;
-            withdrawal_method_id: bigint | null;
             transaction_note: string | null;
+            withdrawal_method_id: bigint | null;
             withdrawal_method_fields: string | null;
         }[];
     }>;
